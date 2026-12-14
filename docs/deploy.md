@@ -45,3 +45,9 @@ If lobbies are implemented later, carry the nx-baas `baas_user_id` with the enti
 `DELETE /internal/accounts/{account_id}/data` on the health listener (`http://openpak-playfab:22651`, not routed by Traefik), header `Authorization: Bearer <ACCOUNT_ERASE_KEY>`; key unset answers 503. Answers `{"service":"playfab","rows":N}`.
 
 `playfab_players.account_id` is the OpenPak account id, so no core lookup is needed. Erased: every `playfab_players` row of the account (all titles). Already issued credentials are HMAC-signed and checked against that row on use, so they stop working. Kept: nothing; the token signing key (`playfab_meta`) is the service's, and Party placements are keyed by network id, not account. Server-side PlayFab inventory, stats and friends are not stored by this service.
+
+## Process termination
+
+Send `SIGTERM` or `SIGINT` and allow at least ten seconds before forcing a stop.
+Allow active requests up to six seconds to finish. Long-lived connections can close at the deadline.
+Check the service logs before retrying interrupted writes.

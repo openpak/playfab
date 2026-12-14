@@ -108,11 +108,8 @@ func main() {
 	case <-ctx.Done():
 	case err := <-errCh:
 		if !errors.Is(err, http.ErrServerClosed) {
-			log.Printf("[playfab] listener stopped: %v", err)
+			log.Fatalf("[playfab] listener stopped: %v", err)
 		}
 	}
-	shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	_ = api.Shutdown(shutdown)
-	_ = h.Shutdown(shutdown)
+	drain(6*time.Second, api, h)
 }

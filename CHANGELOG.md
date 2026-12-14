@@ -1,5 +1,9 @@
 # Changelog — playfab
 
+## v0.4.2 — 2026-12-14
+
+- Handle termination during service restarts. Allow active requests up to six seconds to finish. Long-lived connections can close at the deadline.
+
 ## v0.4.0 — 2026-11-04
 
 - Account erasure (prds#120): `DELETE /internal/accounts/{account_id}/data` on the health listener (22651; `Authorization: Bearer $ACCOUNT_ERASE_KEY`, unset = 503). `playfab_players.account_id` is the OpenPak account id (nx-baas hands it over at login), so the call deletes every title-player row of the account (PlayFab id and entity id, all titles); issued session credentials stop validating because their row is gone. Idempotent, one `account erased` log line. The signing key and Party placements (keyed by network id, in memory) hold no account data.
