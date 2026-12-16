@@ -415,3 +415,36 @@ func TestDoomStaysOffWithoutTitleId(t *testing.T) {
 		t.Fatalf("unconfigured doom host answered %d", w.Code)
 	}
 }
+
+func TestMinecraftBedrockSwitch(t *testing.T) {
+	t.Setenv("PLAYFAB_DOOM_TITLE", "20ca2")
+	s, fake, _ := testServiceWithApp(t, coreKeeperApplication)
+	keeper := loggedIn(t, s)
+	const host = "20CA2.playfabapi.com:443"
+	const path = "/Client/LoginWithNintendoServiceAccount"
+	body := strings.Replace(loginBody(true), "94845", "20CA2", 1)
+	if w := callHost(s, host, path, body, nil); w.Code != 400 {
+		t.Fatal("wrong Nintendo application accepted", w.Code)
+	}
+	fake.mu.Lock()
+	fake.p.ApplicationID = "0100D71004694000"
+	fake.mu.Unlock()
+	if w := callHost(s, host, path, loginBody(true), nil); w.Code != 400 {
+		t.Fatal("wrong body title accepted", w.Code)
+	}
+	mc := loginData(t, callHost(s, host, path, body, nil))
+	if mc.PlayFabID == keeper.PlayFabID {
+		t.Fatal("shared title player")
+	}
+	const exchange = "/Authentication/GetEntityToken"
+	header := func(ticket string) map[string]string { return map[string]string{"X-Authentication": ticket} }
+	if w := callHost(s, host, exchange, "{}", header(keeper.SessionTicket)); w.Code != 401 {
+		t.Fatal("accepted foreign session")
+	}
+	if w := call(s, exchange, "{}", header(mc.SessionTicket)); w.Code != 401 {
+		t.Fatal("accepted Minecraft session on Core Keeper")
+	}
+	if got := entityData(t, callHost(s, host, exchange, "{}", header(mc.SessionTicket))); got.Entity != mc.EntityToken.Entity {
+		t.Fatal("entity changed")
+	}
+}

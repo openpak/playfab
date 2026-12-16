@@ -1,6 +1,6 @@
 package main
 
-// The PlayFab titles this service answers. Core Keeper is always on; DOOM +
+// The PlayFab titles this service answers. Core Keeper and Minecraft Bedrock are always on; DOOM +
 // DOOM II joins once its PlayFab TitleId is captured from the Switch client
 // (docs/doom-doom2.md) and configured via the environment. One process serves
 // every title on the same listener, dispatching on the console's Host like
@@ -16,6 +16,9 @@ import (
 )
 
 const (
+	minecraftTitle        = "20CA2"
+	minecraftApplication  = "0100d71004694000"
+	minecraftHost         = "20ca2.playfabapi.com"
 	coreKeeperTitle       = "94845"
 	coreKeeperApplication = "010070201d1ba000"
 	coreKeeperHost        = "94845.playfabapi.com"
@@ -34,10 +37,13 @@ type titleConfig struct {
 
 func defaultTitles() map[string]titleConfig {
 	titles := map[string]titleConfig{
+		minecraftHost:  {Title: minecraftTitle, Application: minecraftApplication, Host: minecraftHost},
 		coreKeeperHost: {Title: coreKeeperTitle, Application: coreKeeperApplication, Host: coreKeeperHost},
 	}
 	for _, extra := range titlesFromEnv() {
-		titles[strings.ToLower(extra.Host)] = extra
+		if _, reserved := titles[extra.Host]; !reserved {
+			titles[extra.Host] = extra
+		}
 	}
 	return titles
 }

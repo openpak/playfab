@@ -13,6 +13,7 @@ OpenPak's PlayFab Server.
 
 | Game | Network | Title ID | Module |
 | --- | --- | --- | --- |
+| Minecraft Bedrock | Nintendo Switch | `0100D71004694000` | PlayFab TitleId `20CA2` (Nintendo service-account login and entity tokens only) |
 | [Core Keeper](https://openpak.org/titles#t-72356) | Nintendo Switch | `010070201D1BA000` | PlayFab TitleId `94845` |
 | [DOOM + DOOM II](https://openpak.org/titles#t-72353) | Nintendo Switch | `01008CB01E52E000` | PlayFab TitleId `—`; optional tenant (`PLAYFAB_DOOM_TITLE`) |
 
@@ -20,7 +21,7 @@ OpenPak's PlayFab Server.
 
 | Network | Reached through |
 | --- | --- |
-| Nintendo Switch | nx-baas forwards `94845.playfabapi.com` when `NX_PLAYFAB_URL` is set |
+| Nintendo Switch | nx-baas forwards `94845.playfabapi.com` and `20ca2.playfabapi.com` when `NX_PLAYFAB_URL` is set |
 
 ## What it serves
 

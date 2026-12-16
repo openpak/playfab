@@ -14,13 +14,13 @@ import (
 // This is a bounded diagnostic observer, not a telemetry write implementation.
 // Keep 503 until events can actually be persisted according to the contract.
 // Never retain or print arbitrary payloads, event-name strings or credentials.
-func (s *server) observePartyTelemetry(w http.ResponseWriter, r *http.Request) {
+func (s *server) observePartyTelemetry(w http.ResponseWriter, r *http.Request, cfg titleConfig) {
 	headers := r.Header.Values("X-EntityToken")
 	if len(headers) != 1 {
 		failure(w, 401, "NotAuthenticated", 1074, "An entity token is required.")
 		return
 	}
-	c, err := s.verify(headers[0], entityAudience, coreKeeperTitle, s.now())
+	c, err := s.verify(headers[0], entityAudience, cfg.Title, s.now())
 	if err != nil {
 		failure(w, 401, "NotAuthenticated", 1074, "Credential is invalid or expired.")
 		return

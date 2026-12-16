@@ -113,7 +113,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/Authentication/GetEntityToken":
 		s.getEntityToken(rec, r, cfg)
 	case "/Event/WriteTelemetryEvents":
-		s.observePartyTelemetry(rec, r)
+		s.observePartyTelemetry(rec, r, cfg)
 	case "/MultiplayerServer/ListPartyQosServers":
 		s.listPartyQosServers(rec, r, cfg)
 	default:

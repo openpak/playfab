@@ -1,7 +1,7 @@
 # Protocol: playfab
 
 The service runs separately from both nx-baas and NPLN. nx-baas terminates the
-existing console TLS and forwards **only** `94845.playfabapi.com` when
+existing console TLS and forwards `94845.playfabapi.com` and `20ca2.playfabapi.com` when
 `NX_PLAYFAB_URL` is configured. Unsupported PlayFab titles retain their 503
 response. Nintendo credential verification remains in nx-baas.
 
@@ -64,7 +64,12 @@ not advertise relay addresses.
 
 ## Titles
 
-Core Keeper on Switch is the first title: PlayFab `94845`, application `010070201D1BA000`. DOOM +
+Minecraft Bedrock uses PlayFab `20CA2` and Switch application `0100D71004694000`.
+The Nintendo service-account login and entity exchange use separate title players and tickets.
+The Switch client's choice of login operation still needs confirmation. No Xbox authentication,
+Realms, Marketplace, or featured server discovery is provided by this route.
+
+Core Keeper on Switch uses PlayFab `94845`, application `010070201D1BA000`. DOOM +
 DOOM II (application `01008CB01E52E000`) is registered second; its tenant is built but stays off
 until its PlayFab TitleId is captured ([doom-doom2.md](doom-doom2.md)). The
 [Core Keeper flow](core-keeper-flow.md) records the login, allocation, descriptor integrity,
