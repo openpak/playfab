@@ -17,12 +17,14 @@ import (
 const maxBody = 32 << 10
 
 type server struct {
-	state   *store
-	ids     identityClient
-	now     func() time.Time
-	qos     *partyQos
-	routing *routing.Client        // nil or no URL: federation off, home only
-	titles  map[string]titleConfig // lowercase host -> title; defaultTitles()
+	state         *store
+	ids           identityClient
+	now           func() time.Time
+	qos           *partyQos
+	routing       *routing.Client                                            // nil or no URL: federation off, home only
+	titles        map[string]titleConfig                                     // lowercase host -> title; defaultTitles()
+	rewards       map[string]*rewardsTitle                                   // uppercase PlayFab TitleId -> opt-in Rewards wallet
+	verifySession func(token, title string, now time.Time) (credential, error) // optional test override; nil uses s.verify
 }
 
 type entityKey struct {
@@ -110,6 +112,14 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/Client/LoginWithNintendoServiceAccount":
 		s.login(rec, r, cfg)
+	case "/Client/GetUserInventory":
+		s.getUserInventory(rec, r, cfg)
+	case "/Client/GetCatalogItems":
+		s.getCatalogItems(rec, r, cfg)
+	case "/Client/GetStoreItems":
+		s.getStoreItems(rec, r, cfg)
+	case "/Client/PurchaseItem":
+		s.purchaseItem(rec, r, cfg)
 	case "/Authentication/GetEntityToken":
 		s.getEntityToken(rec, r, cfg)
 	case "/Event/WriteTelemetryEvents":

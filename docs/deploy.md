@@ -12,6 +12,9 @@ and invalidates credentials. A failed mapping write never reports success.
 | `PLAYFAB_HEALTH_ADDR` | `:22651` (`GET /health`) |
 | `PLAYFAB_DOOM_TITLE` | Unset (DOOM tenant off). Set to the captured PlayFab TitleId to serve `<title>.playfabapi.com` on the same listener |
 | `PLAYFAB_DOOM_APP` | `01008CB01E52E000` (override only if a regional build differs) |
+| `PLAYFAB_REWARDS_TITLES` | Unset (disabled). Comma-separated `<TitleId>=<game_id>:<CURRENCY>` (e.g. `D36D=super-animal-royale:ST`) enabling the opt-in Rewards-backed Client inventory, catalog, store, and purchase routes for those titles |
+| `REWARDS_EVENTS_URL` | Required when `PLAYFAB_REWARDS_TITLES` is set; OpenPak Rewards internal bridge URL |
+| `REWARDS_EVENTS_KEY` | Required when `PLAYFAB_REWARDS_TITLES` is set (or set `REWARDS_EVENTS_KEY_FILE` pointing to a file containing the key) |
 | `PLAYFAB_DATABASE_URL` | Postgres URL (required; players and signing key) |
 | `PLAYFAB_STATE_DIR` | `/app/state` (legacy `playfab.json`, imported once into Postgres, file kept) |
 | `NX_INTERNAL_URL` | `http://127.0.0.1:20070` |

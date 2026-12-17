@@ -13,15 +13,16 @@ OpenPak's PlayFab Server.
 
 | Game | Network | Title ID | Module |
 | --- | --- | --- | --- |
-| Minecraft Bedrock | Nintendo Switch | `0100D71004694000` | PlayFab TitleId `20CA2` (Nintendo service-account login and entity tokens only) |
+| Minecraft Bedrock | Nintendo Switch | `0100D71004694000` | PlayFab TitleId `20CA2` (Nintendo service-account login and entity tokens; optional Rewards shop) |
 | [Core Keeper](https://openpak.org/titles#t-72356) | Nintendo Switch | `010070201D1BA000` | PlayFab TitleId `94845` |
+| Super Animal Royale | Nintendo Switch | `0100DB3011E8C000` | PlayFab TitleId `D36D` (recovered from Switch `v1703936` `PlayFabSharedSettings`; optional Rewards shop) |
 | [DOOM + DOOM II](https://openpak.org/titles#t-72353) | Nintendo Switch | `01008CB01E52E000` | PlayFab TitleId `—`; optional tenant (`PLAYFAB_DOOM_TITLE`) |
 
 ## Networks
 
 | Network | Reached through |
 | --- | --- |
-| Nintendo Switch | nx-baas forwards `94845.playfabapi.com` and `20ca2.playfabapi.com` when `NX_PLAYFAB_URL` is set |
+| Nintendo Switch | nx-baas forwards `94845.playfabapi.com`, `20ca2.playfabapi.com`, and `d36d.playfabapi.com` when `NX_PLAYFAB_URL` is set |
 
 ## What it serves
 
@@ -43,6 +44,7 @@ GOWORK=off go build ./cmd/playfabd
 | `PLAYFAB_HEALTH_ADDR` | `:22651` (`GET /health`) |
 | `PLAYFAB_DOOM_TITLE` | Unset (DOOM tenant off). Set to the captured PlayFab TitleId to serve `<title>.playfabapi.com` on the same listener |
 | `PLAYFAB_DOOM_APP` | `01008CB01E52E000` (override only if a regional build differs) |
+| `PLAYFAB_REWARDS_TITLES` | Unset (disabled; Client inventory/catalog/store/purchase return 503). Comma-separated `<TitleId>=<game_id>:<CURRENCY>` (e.g. `D36D=super-animal-royale:ST`) paired with `REWARDS_EVENTS_URL` and `REWARDS_EVENTS_KEY` (or `REWARDS_EVENTS_KEY_FILE`) |
 | `PLAYFAB_DATABASE_URL` | Postgres URL (required; players and signing key) |
 | `PLAYFAB_STATE_DIR` | `/app/state` (legacy `playfab.json`, imported once into Postgres, file kept) |
 | `NX_INTERNAL_URL` | `http://127.0.0.1:20070` |

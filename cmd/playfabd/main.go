@@ -46,7 +46,7 @@ func main() {
 	}
 	defer state.close()
 	log.Printf("[playfab] state in Postgres (%d title players)", state.count())
-	s := &server{state: state, ids: newIdentityClient(env("NX_INTERNAL_URL", "http://127.0.0.1:20070"), key), now: time.Now, titles: defaultTitles()}
+	s := &server{state: state, ids: newIdentityClient(env("NX_INTERNAL_URL", "http://127.0.0.1:20070"), key), now: time.Now, titles: defaultTitles(), rewards: rewardsFromEnv()}
 	if u := os.Getenv("OPENPAK_ROUTING_URL"); u != "" {
 		s.routing = &routing.Client{BaseURL: u, Key: os.Getenv("OPENPAK_ROUTING_KEY")}
 		go func() {

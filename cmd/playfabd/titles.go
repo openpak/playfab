@@ -16,12 +16,15 @@ import (
 )
 
 const (
-	minecraftTitle        = "20CA2"
-	minecraftApplication  = "0100d71004694000"
-	minecraftHost         = "20ca2.playfabapi.com"
-	coreKeeperTitle       = "94845"
-	coreKeeperApplication = "010070201d1ba000"
-	coreKeeperHost        = "94845.playfabapi.com"
+	minecraftTitle               = "20CA2"
+	minecraftApplication         = "0100d71004694000"
+	minecraftHost                = "20ca2.playfabapi.com"
+	coreKeeperTitle              = "94845"
+	coreKeeperApplication        = "010070201d1ba000"
+	coreKeeperHost               = "94845.playfabapi.com"
+	superAnimalRoyaleTitle       = "D36D"
+	superAnimalRoyaleApplication = "0100db3011e8c000"
+	superAnimalRoyaleHost        = "d36d.playfabapi.com"
 
 	// DOOM + DOOM II (2024, KEX) on Switch. Switch application from
 	// Blawar/titledb (US.en.json, nsuId 70010000078053). The PlayFab TitleId
@@ -37,8 +40,9 @@ type titleConfig struct {
 
 func defaultTitles() map[string]titleConfig {
 	titles := map[string]titleConfig{
-		minecraftHost:  {Title: minecraftTitle, Application: minecraftApplication, Host: minecraftHost},
-		coreKeeperHost: {Title: coreKeeperTitle, Application: coreKeeperApplication, Host: coreKeeperHost},
+		minecraftHost:         {Title: minecraftTitle, Application: minecraftApplication, Host: minecraftHost},
+		coreKeeperHost:        {Title: coreKeeperTitle, Application: coreKeeperApplication, Host: coreKeeperHost},
+		superAnimalRoyaleHost: {Title: superAnimalRoyaleTitle, Application: superAnimalRoyaleApplication, Host: superAnimalRoyaleHost},
 	}
 	for _, extra := range titlesFromEnv() {
 		if _, reserved := titles[extra.Host]; !reserved {

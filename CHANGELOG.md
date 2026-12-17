@@ -1,5 +1,12 @@
 # Changelog — playfab
 
+## v0.5.0 — 2026-12-17
+
+- Register Super Animal Royale (`D36D`, Switch application `0100DB3011E8C000`, `d36d.playfabapi.com`) in `defaultTitles()`.
+- Add opt-in shared PlayFab Rewards shop adapter (`cmd/playfabd/rewards.go`) gated by `PLAYFAB_REWARDS_TITLES` (`<TitleId>=<game_id>:<CURRENCY>`), `REWARDS_EVENTS_URL`, and `REWARDS_EVENTS_KEY[_FILE]`:
+  - Serves `POST /Client/GetUserInventory`, `POST /Client/GetCatalogItems`, `POST /Client/GetStoreItems`, and `POST /Client/PurchaseItem` (returns HTTP 503 for unconfigured titles or when disabled).
+  - Authenticates `X-Authentication` session tickets, hides balance/items for frozen or unlinked accounts, validates currency and exact offer price on purchase, and redeems idempotently via deterministic `trans_id`.
+
 ## v0.4.2 — 2026-12-14
 
 - Handle termination during service restarts. Allow active requests up to six seconds to finish. Long-lived connections can close at the deadline.

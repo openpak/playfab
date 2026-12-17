@@ -405,8 +405,8 @@ func TestDoomTitleIsIsolatedFromCoreKeeper(t *testing.T) {
 
 func TestDoomStaysOffWithoutTitleId(t *testing.T) {
 	s, _, _ := testService(t)
-	if len(s.titles) != 1 {
-		t.Fatalf("%d titles, want 1", len(s.titles))
+	if len(s.titles) != 3 {
+		t.Fatalf("%d titles, want 3", len(s.titles))
 	}
 	r := httptest.NewRequest("POST", "https://doom1.playfabapi.com/Client/LoginWithNintendoServiceAccount", strings.NewReader(`{"TitleId":"DOOM1","IdentityToken":"proven-nintendo-token","CreateAccount":true}`))
 	w := httptest.NewRecorder()

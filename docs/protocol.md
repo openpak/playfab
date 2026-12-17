@@ -8,6 +8,10 @@ response. Nintendo credential verification remains in nx-baas.
 | API | Behavior |
 | --- | --- |
 | `POST /Client/LoginWithNintendoServiceAccount` | Proves `IdentityToken` through nx-baas, checks the verified application, creates/loads the local title player, returns a session ticket and title-player entity token |
+| `POST /Client/GetUserInventory` | When the title is listed in `PLAYFAB_REWARDS_TITLES`, authenticates `X-Authentication` and returns the linked Rewards balance (clamped to `int32`) and owned/base items (frozen or unlinked accounts receive zero balance and an empty inventory); otherwise HTTP 503 |
+| `POST /Client/GetCatalogItems` | When enabled for the title, returns active Rewards offers priced in the configured currency; otherwise HTTP 503 |
+| `POST /Client/GetStoreItems` | When enabled for the title, returns active Rewards offers as PlayFab `Store` entries; otherwise HTTP 503 |
+| `POST /Client/PurchaseItem` | When enabled for the title, verifies `VirtualCurrency` and server-side offer `Price` and redeems once via a deterministic `trans_id` (already-owned retries return HTTP 200 with `UnitPrice: 0`); otherwise HTTP 503 |
 | `POST /Authentication/GetEntityToken` | Exchanges `X-Authentication` or refreshes `X-EntityToken`, rechecks account locks and linkage, returns the same entity with renewed expiry |
 | `POST /MultiplayerServer/ListPartyQosServers` | When enabled, advertises the service's bound UDP beacon in `UkSouth`; otherwise HTTP 503 |
 | Other operations, including `/Party/RequestParty` | PlayFab `ServiceUnavailable` envelope, HTTP 503 |
@@ -69,7 +73,7 @@ The Nintendo service-account login and entity exchange use separate title player
 The Switch client's choice of login operation still needs confirmation. No Xbox authentication,
 Realms, Marketplace, or featured server discovery is provided by this route.
 
-Core Keeper on Switch uses PlayFab `94845`, application `010070201D1BA000`. DOOM +
+Core Keeper on Switch uses PlayFab `94845`, application `010070201D1BA000`. Super Animal Royale on Switch uses PlayFab `D36D`, application `0100DB3011E8C000` (recovered from `PlayFabSharedSettings` in Switch update `v1703936`). DOOM +
 DOOM II (application `01008CB01E52E000`) is registered second; its tenant is built but stays off
 until its PlayFab TitleId is captured ([doom-doom2.md](doom-doom2.md)). The
 [Core Keeper flow](core-keeper-flow.md) records the login, allocation, descriptor integrity,
