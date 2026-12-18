@@ -9,8 +9,10 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"openpak/playfab/internal/party"
 	"openpak/playfab/internal/routing"
 )
 
@@ -19,12 +21,25 @@ const maxBody = 32 << 10
 type server struct {
 	state         *store
 	ids           identityClient
+	xbl           *xblClient
 	now           func() time.Time
 	qos           *partyQos
+	party         *party.Relay
+	roomsOnce     sync.Once
+	rooms         *gameRoomStore
 	routing       *routing.Client                                            // nil or no URL: federation off, home only
 	titles        map[string]titleConfig                                     // lowercase host -> title; defaultTitles()
 	rewards       map[string]*rewardsTitle                                   // uppercase PlayFab TitleId -> opt-in Rewards wallet
 	verifySession func(token, title string, now time.Time) (credential, error) // optional test override; nil uses s.verify
+}
+
+func (s *server) roomStore() *gameRoomStore {
+	s.roomsOnce.Do(func() {
+		if s.rooms == nil {
+			s.rooms = newGameRoomStore()
+		}
+	})
+	return s.rooms
 }
 
 type entityKey struct {
@@ -39,6 +54,7 @@ type entityResult struct {
 type loginRequest struct {
 	TitleID               string      `json:"TitleId"`
 	IdentityToken         string      `json:"IdentityToken"`
+	Token                 string      `json:"Token"`
 	CreateAccount         bool        `json:"CreateAccount"`
 	InfoRequestParameters *infoParams `json:"InfoRequestParameters"`
 	EncryptedRequest      string      `json:"EncryptedRequest"`
@@ -112,6 +128,36 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/Client/LoginWithNintendoServiceAccount":
 		s.login(rec, r, cfg)
+	case "/Client/LoginWithXbox":
+		s.loginWithXbox(rec, r, cfg)
+	case "/Client/LinkXboxAccount":
+		s.linkXboxAccount(rec, r, cfg)
+	case "/Client/UnlinkXboxAccount":
+		s.unlinkXboxAccount(rec, r, cfg)
+	case "/Client/GetPlayerProfile":
+		s.getPlayerProfile(rec, r, cfg)
+	case "/Client/UpdateUserTitleDisplayName":
+		s.updateUserTitleDisplayName(rec, r, cfg)
+	case "/Client/GetTitleData":
+		s.getTitleData(rec, r, cfg)
+	case "/Client/GetUserReadOnlyData":
+		s.getUserReadOnlyData(rec, r, cfg)
+	case "/Client/GetUserData":
+		s.getUserData(rec, r, cfg)
+	case "/Client/UpdateUserData":
+		s.updateUserData(rec, r, cfg)
+	case "/Client/GetPlayFabIDsFromNintendoServiceAccountIds":
+		s.getPlayFabIDsFromNintendoServiceAccountIds(rec, r, cfg)
+	case "/Client/GetPlayFabIDsFromXboxLiveIDs":
+		s.getPlayFabIDsFromXboxLiveIDs(rec, r, cfg)
+	case "/Client/GetFriendsList":
+		s.getFriendsList(rec, r, cfg)
+	case "/Client/AddFriend":
+		s.addFriend(rec, r, cfg)
+	case "/Client/RemoveFriend":
+		s.removeFriend(rec, r, cfg)
+	case "/Client/ExecuteCloudScript":
+		s.executeCloudScript(rec, r, cfg)
 	case "/Client/GetUserInventory":
 		s.getUserInventory(rec, r, cfg)
 	case "/Client/GetCatalogItems":
@@ -124,8 +170,12 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.getEntityToken(rec, r, cfg)
 	case "/Event/WriteTelemetryEvents":
 		s.observePartyTelemetry(rec, r, cfg)
+	case "/Event/WriteEvents":
+		s.writeEvents(rec, r, cfg)
 	case "/MultiplayerServer/ListPartyQosServers":
 		s.listPartyQosServers(rec, r, cfg)
+	case "/Party/RequestParty":
+		s.requestParty(rec, r, cfg)
 	default:
 		unavailable(rec)
 	}
@@ -195,6 +245,9 @@ func (s *server) login(w http.ResponseWriter, r *http.Request, cfg titleConfig) 
 		failure(w, 400, "InvalidTitleId", 1004, "TitleId does not match this host.")
 		return
 	}
+	if in.IdentityToken == "" {
+		in.IdentityToken = in.Token
+	}
 	if in.IdentityToken == "" || len(in.IdentityToken) > 6144 || in.EncryptedRequest != "" || in.PlayerSecret != "" {
 		failure(w, 400, "InvalidParams", 1000, "A Nintendo service-account IdentityToken is required; encrypted requests and player secrets are unsupported.")
 		return
@@ -217,6 +270,13 @@ func (s *server) login(w http.ResponseWriter, r *http.Request, cfg titleConfig) 
 	if err != nil {
 		unavailable(w)
 		return
+	}
+	_ = s.state.upsertPlatformLink(cfg.Title, id.AccountID, platformNintendoSwitchAccount, id.BaasUserID, now)
+	if id.PID != 0 {
+		_ = s.state.upsertPlatformLink(cfg.Title, id.AccountID, platformNintendoSwitchPID, strconv.FormatUint(id.PID, 10), now)
+	}
+	if id.Nickname != "" && s.roomStore().getDisplayName(cfg.Title, p.PlayFabID) == "" {
+		s.roomStore().setDisplayName(cfg.Title, p.PlayFabID, id.Nickname)
 	}
 	ticket, _, err := s.issue(p, id, sessionAudience, now)
 	if err != nil {

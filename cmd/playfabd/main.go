@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"openpak/playfab/internal/httplog"
+	"openpak/playfab/internal/party"
 	"openpak/playfab/internal/routing"
 )
 
@@ -33,6 +34,9 @@ func main() {
 	dbURL := flag.String("database-url", os.Getenv("PLAYFAB_DATABASE_URL"), "Postgres URL (env PLAYFAB_DATABASE_URL)")
 	qosAddr := flag.String("qos-addr", os.Getenv("PLAYFAB_QOS_ADDR"), "optional Party UDP beacon address (port 3075)")
 	qosHost := flag.String("qos-host", os.Getenv("PLAYFAB_QOS_HOST"), "reachable IPv4 address of the Party beacon")
+	partyAddr := flag.String("party-addr", os.Getenv("PLAYFAB_PARTY_ADDR"), "optional PlayFab Party DTLS/XRNM relay UDP address (e.g. :3076)")
+	partyHost := flag.String("party-host", os.Getenv("PLAYFAB_PARTY_HOST"), "reachable hostname or IPv4 of the PlayFab Party relay")
+	partyCertDir := flag.String("party-cert-dir", env("PLAYFAB_PARTY_CERT_DIR", ""), "optional directory to persist self-signed Party DTLS cert")
 	flag.Parse()
 	key := env("NX_INTERNAL_KEY", os.Getenv("OPENPAK_INTERNAL_KEY"))
 	if key == "" {
@@ -46,7 +50,15 @@ func main() {
 	}
 	defer state.close()
 	log.Printf("[playfab] state in Postgres (%d title players)", state.count())
-	s := &server{state: state, ids: newIdentityClient(env("NX_INTERNAL_URL", "http://127.0.0.1:20070"), key), now: time.Now, titles: defaultTitles(), rewards: rewardsFromEnv()}
+	s := &server{
+		state:   state,
+		ids:     newIdentityClient(env("NX_INTERNAL_URL", "http://127.0.0.1:20070"), key),
+		xbl:     newXBLClient(os.Getenv("XBL_INTERNAL_URL"), env("XBL_INTERNAL_KEY", key)),
+		now:     time.Now,
+		rooms:   newGameRoomStore(),
+		titles:  defaultTitles(),
+		rewards: rewardsFromEnv(),
+	}
 	if u := os.Getenv("OPENPAK_ROUTING_URL"); u != "" {
 		s.routing = &routing.Client{BaseURL: u, Key: os.Getenv("OPENPAK_ROUTING_KEY")}
 		go func() {
@@ -71,12 +83,31 @@ func main() {
 		}
 		defer s.qos.conn.Close()
 	}
+	if *partyAddr != "" || *partyHost != "" {
+		if *partyAddr == "" || *partyHost == "" {
+			log.Fatal("[playfab] both PLAYFAB_PARTY_ADDR and PLAYFAB_PARTY_HOST are required")
+		}
+		s.party, err = party.NewRelay(party.Config{
+			ListenAddr:    *partyAddr,
+			PublicHost:    *partyHost,
+			CertDir:       *partyCertDir,
+			TokenVerifier: s.verifyEntityForParty,
+		})
+		if err != nil {
+			log.Fatalf("[playfab] Party relay: %v", err)
+		}
+		defer s.party.Close()
+		log.Printf("[playfab] Party DTLS/XRNM relay bound on %s (public=%s port=%d thumb=%s...)", *partyAddr, *partyHost, s.party.Port(), s.party.Thumbprint()[:16])
+	}
 	api := &http.Server{Addr: *addr, Handler: httplog.Middleware(s), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		data := map[string]any{"status": "ok"}
 		if s.qos != nil {
 			data["qos_probes_served"] = s.qos.served.Load()
+		}
+		if s.party != nil {
+			data["party_relay"] = s.party.Stats()
 		}
 		writeJSON(w, 200, data)
 	})

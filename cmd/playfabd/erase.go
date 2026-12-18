@@ -7,9 +7,18 @@ import "context"
 // The PlayFab session tokens already issued are HMAC credentials that carry the ids, are never
 // stored, and stop being accepted because the row they are checked against is gone.
 func (s *store) erase(ctx context.Context, account string) (int, error) {
-	t, err := s.pool.Exec(ctx, `DELETE FROM playfab_players WHERE lower(account_id) = lower($1)`, account)
-	if err != nil {
-		return 0, err
+	total := 0
+	for _, q := range []string{
+		`DELETE FROM playfab_platform_links WHERE lower(account_id) = lower($1)`,
+		`DELETE FROM playfab_user_data WHERE lower(account_id) = lower($1)`,
+		`DELETE FROM playfab_friends WHERE lower(account_id) = lower($1)`,
+		`DELETE FROM playfab_players WHERE lower(account_id) = lower($1)`,
+	} {
+		t, err := s.pool.Exec(ctx, q, account)
+		if err != nil {
+			return total, err
+		}
+		total += int(t.RowsAffected())
 	}
-	return int(t.RowsAffected()), nil
+	return total, nil
 }

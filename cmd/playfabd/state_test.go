@@ -21,7 +21,7 @@ func testDSN(t *testing.T, keep ...bool) string {
 		if err != nil {
 			t.Fatal(err)
 		}
-		st.pool.Exec(context.Background(), `TRUNCATE playfab_meta, playfab_players`)
+		st.pool.Exec(context.Background(), `TRUNCATE playfab_meta, playfab_players, playfab_platform_links, playfab_user_data, playfab_friends`)
 		st.close()
 	}
 	return dsn

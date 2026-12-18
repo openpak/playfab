@@ -54,6 +54,31 @@ CREATE TABLE IF NOT EXISTS playfab_players (
   created     timestamptz NOT NULL,
   last_login  timestamptz NOT NULL,
   PRIMARY KEY (title_id, account_id)
+);
+CREATE TABLE IF NOT EXISTS playfab_platform_links (
+  title_id          text NOT NULL,
+  account_id        text NOT NULL,
+  platform          text NOT NULL,
+  platform_user_id  text NOT NULL,
+  linked_at         timestamptz NOT NULL,
+  PRIMARY KEY (title_id, platform, platform_user_id)
+);
+CREATE INDEX IF NOT EXISTS playfab_platform_links_acct ON playfab_platform_links (title_id, account_id);
+CREATE TABLE IF NOT EXISTS playfab_user_data (
+  title_id    text NOT NULL,
+  account_id  text NOT NULL,
+  data_key    text NOT NULL,
+  data_value  text NOT NULL,
+  permission  text NOT NULL DEFAULT 'Private',
+  updated_at  timestamptz NOT NULL,
+  PRIMARY KEY (title_id, account_id, data_key)
+);
+CREATE TABLE IF NOT EXISTS playfab_friends (
+  title_id          text NOT NULL,
+  account_id        text NOT NULL,
+  friend_playfab_id text NOT NULL,
+  added_at          timestamptz NOT NULL,
+  PRIMARY KEY (title_id, account_id, friend_playfab_id)
 );`
 
 // openStore connects (small pool), creates the schema, imports playfab.json from importDir
@@ -234,4 +259,192 @@ func (s *store) count() int {
 	var n int
 	s.pool.QueryRow(context.Background(), `SELECT count(*) FROM playfab_players`).Scan(&n)
 	return n
+}
+
+func (s *store) playerByPlayFabID(title, playfabID string) (titlePlayer, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	p, err := scanPlayer(s.pool.QueryRow(ctx, `SELECT `+playerCols+` FROM playfab_players WHERE title_id=$1 AND upper(playfab_id)=upper($2)`, title, playfabID))
+	return p, err == nil
+}
+
+type platformLink struct {
+	Platform       string
+	PlatformUserID string
+	LinkedAt       time.Time
+}
+
+func (s *store) upsertPlatformLink(title, account, platform, platformUserID string, now time.Time) error {
+	if platformUserID == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	// Ensure one account holds at most one link per (title, platform) by replacing prior ID if changed.
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `DELETE FROM playfab_platform_links WHERE title_id=$1 AND account_id=$2 AND platform=$3 AND lower(platform_user_id)<>lower($4)`,
+		title, account, platform, platformUserID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO playfab_platform_links (title_id,account_id,platform,platform_user_id,linked_at)
+VALUES ($1,$2,$3,$4,$5)
+ON CONFLICT (title_id,platform,platform_user_id) DO UPDATE SET account_id=EXCLUDED.account_id, linked_at=EXCLUDED.linked_at`,
+		title, account, platform, platformUserID, now.UTC()); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (s *store) deletePlatformLink(title, account, platform string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, err := s.pool.Exec(ctx, `DELETE FROM playfab_platform_links WHERE title_id=$1 AND account_id=$2 AND platform=$3`, title, account, platform)
+	return err
+}
+
+func (s *store) listPlatformLinks(title, account string) ([]platformLink, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	rows, err := s.pool.Query(ctx, `SELECT platform,platform_user_id,linked_at FROM playfab_platform_links WHERE title_id=$1 AND account_id=$2 ORDER BY platform`, title, account)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []platformLink
+	for rows.Next() {
+		var l platformLink
+		if err := rows.Scan(&l.Platform, &l.PlatformUserID, &l.LinkedAt); err != nil {
+			return nil, err
+		}
+		l.LinkedAt = l.LinkedAt.UTC()
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
+func (s *store) lookupPlayFabIDByPlatform(title, platform, platformUserID string) (string, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var pfID string
+	err := s.pool.QueryRow(ctx, `SELECT p.playfab_id
+FROM playfab_platform_links l
+JOIN playfab_players p ON p.title_id=l.title_id AND p.account_id=l.account_id
+WHERE l.title_id=$1 AND l.platform=$2 AND lower(l.platform_user_id)=lower($3)`, title, platform, platformUserID).Scan(&pfID)
+	return pfID, err == nil
+}
+
+func (s *store) lookupAccountByPlatform(title, platform, platformUserID string) (string, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var acct string
+	err := s.pool.QueryRow(ctx, `SELECT account_id FROM playfab_platform_links WHERE title_id=$1 AND platform=$2 AND lower(platform_user_id)=lower($3)`,
+		title, platform, platformUserID).Scan(&acct)
+	return acct, err == nil
+}
+
+type userDataRecord struct {
+	Value       string    `json:"Value"`
+	LastUpdated time.Time `json:"LastUpdated"`
+	Permission  string    `json:"Permission"`
+}
+
+func (s *store) getUserData(title, account string, keys []string, publicOnly bool) (map[string]userDataRecord, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	q := `SELECT data_key,data_value,permission,updated_at FROM playfab_user_data WHERE title_id=$1 AND account_id=$2`
+	args := []any{title, account}
+	if publicOnly {
+		q += ` AND permission='Public'`
+	}
+	if len(keys) > 0 {
+		q += ` AND data_key = ANY($3)`
+		args = append(args, keys)
+	}
+	rows, err := s.pool.Query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]userDataRecord)
+	for rows.Next() {
+		var k, v, perm string
+		var ts time.Time
+		if err := rows.Scan(&k, &v, &perm, &ts); err != nil {
+			return nil, err
+		}
+		out[k] = userDataRecord{Value: v, LastUpdated: ts.UTC(), Permission: perm}
+	}
+	return out, rows.Err()
+}
+
+func (s *store) updateUserData(title, account string, data map[string]*string, removeKeys []string, permission string, now time.Time) error {
+	if permission != "Public" {
+		permission = "Private"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	for _, k := range removeKeys {
+		if _, err := tx.Exec(ctx, `DELETE FROM playfab_user_data WHERE title_id=$1 AND account_id=$2 AND data_key=$3`, title, account, k); err != nil {
+			return err
+		}
+	}
+	for k, v := range data {
+		if v == nil {
+			if _, err := tx.Exec(ctx, `DELETE FROM playfab_user_data WHERE title_id=$1 AND account_id=$2 AND data_key=$3`, title, account, k); err != nil {
+				return err
+			}
+			continue
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO playfab_user_data (title_id,account_id,data_key,data_value,permission,updated_at)
+VALUES ($1,$2,$3,$4,$5,$6)
+ON CONFLICT (title_id,account_id,data_key) DO UPDATE SET data_value=EXCLUDED.data_value, permission=EXCLUDED.permission, updated_at=EXCLUDED.updated_at`,
+			title, account, k, *v, permission, now.UTC()); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+func (s *store) listFriends(title, account string) ([]string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	rows, err := s.pool.Query(ctx, `SELECT friend_playfab_id FROM playfab_friends WHERE title_id=$1 AND account_id=$2 ORDER BY added_at`, title, account)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+func (s *store) addFriend(title, account, friendPlayFabID string, now time.Time) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, err := s.pool.Exec(ctx, `INSERT INTO playfab_friends (title_id,account_id,friend_playfab_id,added_at) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`,
+		title, account, strings.ToUpper(friendPlayFabID), now.UTC())
+	return err
+}
+
+func (s *store) removeFriend(title, account, friendPlayFabID string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, err := s.pool.Exec(ctx, `DELETE FROM playfab_friends WHERE title_id=$1 AND account_id=$2 AND upper(friend_playfab_id)=upper($3)`,
+		title, account, friendPlayFabID)
+	return err
 }

@@ -16,13 +16,14 @@ OpenPak's PlayFab Server.
 | Minecraft Bedrock | Nintendo Switch | `0100D71004694000` | PlayFab TitleId `20CA2` (Nintendo service-account login and entity tokens; optional Rewards shop) |
 | [Core Keeper](https://openpak.org/titles#t-72356) | Nintendo Switch | `010070201D1BA000` | PlayFab TitleId `94845` |
 | Super Animal Royale | Nintendo Switch | `0100DB3011E8C000` | PlayFab TitleId `D36D` (recovered from Switch `v1703936` `PlayFabSharedSettings`; optional Rewards shop) |
+| Grounded | Nintendo Switch | `01006F301AE9C000` | PlayFab TitleId `DB8C6` (profile, user data, friends, Xbox Live linking, CloudScript rooms, PlayFab Party relay) |
 | [DOOM + DOOM II](https://openpak.org/titles#t-72353) | Nintendo Switch | `01008CB01E52E000` | PlayFab TitleId `—`; optional tenant (`PLAYFAB_DOOM_TITLE`) |
 
 ## Networks
 
 | Network | Reached through |
 | --- | --- |
-| Nintendo Switch | nx-baas forwards `94845.playfabapi.com`, `20ca2.playfabapi.com`, and `d36d.playfabapi.com` when `NX_PLAYFAB_URL` is set |
+| Nintendo Switch | nx-baas forwards `94845.playfabapi.com`, `20ca2.playfabapi.com`, `d36d.playfabapi.com`, and `db8c6.playfabapi.com` when `NX_PLAYFAB_URL` is set |
 
 ## What it serves
 
@@ -31,6 +32,7 @@ OpenPak's PlayFab Server.
 | HTTP API | PlayFab-compatible API, reached through nx-baas | TCP 22650 |
 | Health | `GET /health` | TCP 22651 |
 | Party QoS beacon (optional) | UDP beacon, when `PLAYFAB_QOS_ADDR` is set | UDP 3075 |
+| Party relay (optional) | PlayFab Party 1.8.5 DTLS 1.2 / XRNM 1.5 / Cofa 3.9 relay, when `PLAYFAB_PARTY_ADDR` is set | UDP 3076 (configurable) |
 
 ## Run
 
@@ -49,6 +51,11 @@ GOWORK=off go build ./cmd/playfabd
 | `PLAYFAB_STATE_DIR` | `/app/state` (legacy `playfab.json`, imported once into Postgres, file kept) |
 | `NX_INTERNAL_URL` | `http://127.0.0.1:20070` |
 | `NX_INTERNAL_KEY` | Required; same key as nx-baas. `OPENPAK_INTERNAL_KEY` is a fallback. |
+| `XBL_INTERNAL_URL` | Optional; `openpak/xbl` internal URL (e.g. `http://127.0.0.1:23513`) for `LinkXboxAccount` / `LoginWithXbox` XSTS verification |
+| `XBL_INTERNAL_KEY` | Optional; `X-Internal-Key` for `openpak/xbl` (defaults to `NX_INTERNAL_KEY`) |
+| `PLAYFAB_PARTY_ADDR` | Optional; UDP listen address for the embedded PlayFab Party DTLS/XRNM relay (e.g. `:3076`) |
+| `PLAYFAB_PARTY_HOST` | Required when `PLAYFAB_PARTY_ADDR` is set; reachable hostname or IPv4 advertised in `POST /Party/RequestParty` |
+| `PLAYFAB_PARTY_CERT_DIR` | Optional; directory to persist the relay's self-signed DTLS X.509 certificate (`party-dtls.pem`/`party-dtls.key`) |
 
 ## Docs
 

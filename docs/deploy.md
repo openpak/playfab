@@ -1,7 +1,9 @@
 # Deploy: playfab
 
-`CreateAccount=false` never creates a player. Mapping and signing material
-are persisted together in Postgres (tables `playfab_meta`, `playfab_players`); a legacy `playfab.json` is imported once.
+`CreateAccount=false` never creates a player. Mapping, platform links, user
+data, friends, and signing material are persisted together in Postgres (tables
+`playfab_meta`, `playfab_players`, `playfab_platform_links`, `playfab_user_data`,
+`playfab_friends`); a legacy `playfab.json` is imported once.
 Startup refuses a corrupt legacy file. Keep the entire state
 volume across upgrades and restarts: replacing it changes player identifiers
 and invalidates credentials. A failed mapping write never reports success.
@@ -19,6 +21,11 @@ and invalidates credentials. A failed mapping write never reports success.
 | `PLAYFAB_STATE_DIR` | `/app/state` (legacy `playfab.json`, imported once into Postgres, file kept) |
 | `NX_INTERNAL_URL` | `http://127.0.0.1:20070` |
 | `NX_INTERNAL_KEY` | Required; same key as nx-baas. `OPENPAK_INTERNAL_KEY` is a fallback. |
+| `XBL_INTERNAL_URL` | Optional; `openpak/xbl` internal URL (e.g. `http://127.0.0.1:23513`) for Xbox Live XSTS verification (`LinkXboxAccount`, `LoginWithXbox`) |
+| `XBL_INTERNAL_KEY` | Optional; `X-Internal-Key` for `openpak/xbl` (defaults to `NX_INTERNAL_KEY`) |
+| `PLAYFAB_PARTY_ADDR` | Optional; UDP listen address for the PlayFab Party 1.8.5 DTLS/XRNM/Cofa relay (e.g. `:3076`). Allow this UDP port through host and cloud firewalls. |
+| `PLAYFAB_PARTY_HOST` | Required when `PLAYFAB_PARTY_ADDR` is set; reachable hostname or IPv4 returned by `POST /Party/RequestParty` |
+| `PLAYFAB_PARTY_CERT_DIR` | Optional; directory for the relay's self-signed DTLS certificate (`party-dtls.pem`, `party-dtls.key`). Uses an ephemeral self-signed cert when unset. |
 
 Build and check independently of the parent Go workspace:
 
@@ -47,7 +54,7 @@ If lobbies are implemented later, carry the nx-baas `baas_user_id` with the enti
 
 `DELETE /internal/accounts/{account_id}/data` on the health listener (`http://openpak-playfab:22651`, not routed by Traefik), header `Authorization: Bearer <ACCOUNT_ERASE_KEY>`; key unset answers 503. Answers `{"service":"playfab","rows":N}`.
 
-`playfab_players.account_id` is the OpenPak account id, so no core lookup is needed. Erased: every `playfab_players` row of the account (all titles). Already issued credentials are HMAC-signed and checked against that row on use, so they stop working. Kept: nothing; the token signing key (`playfab_meta`) is the service's, and Party placements are keyed by network id, not account. Server-side PlayFab inventory, stats and friends are not stored by this service.
+`playfab_players.account_id` is the OpenPak account id, so no core lookup is needed. Erased: every `playfab_players`, `playfab_platform_links`, `playfab_user_data`, and `playfab_friends` row of the account (all titles). Already issued credentials are HMAC-signed and checked against `playfab_players` on use, so they stop working. Kept: nothing; the token signing key (`playfab_meta`) is the service's, and Party relay sessions / CloudScript rooms are ephemeral in memory.
 
 ## Process termination
 

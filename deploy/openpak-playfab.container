@@ -1,16 +1,18 @@
 [Unit]
-Description=OpenPak PlayFab API (Core Keeper)
+Description=OpenPak PlayFab API & Party Relay
 After=openpak-nx-baas.service
 
 [Container]
 ContainerName=openpak-playfab
-# Build this image from servers/playfab/Dockerfile before starting the unit.
-Image=localhost/openpak-playfab:local
-Network=openpak.network
+Image=ghcr.io/openpak/playfab:latest
+AutoUpdate=registry
+Network=host
 Volume=openpak-playfab:/app/state:U
 EnvironmentFile=%h/openpak/deploy/.env
 Environment=PLAYFAB_HTTP_ADDR=:22650 PLAYFAB_HEALTH_ADDR=:22651 PLAYFAB_STATE_DIR=/app/state
-Environment=NX_INTERNAL_URL=http://openpak-nx-baas:20070
+Environment=NX_INTERNAL_URL=http://127.0.0.1:20070
+Environment=XBL_INTERNAL_URL=http://127.0.0.1:23513
+Environment=PLAYFAB_PARTY_ADDR=:3076 PLAYFAB_PARTY_CERT_DIR=/app/state
 
 [Service]
 Restart=always

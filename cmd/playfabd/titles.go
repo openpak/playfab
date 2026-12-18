@@ -25,6 +25,9 @@ const (
 	superAnimalRoyaleTitle       = "D36D"
 	superAnimalRoyaleApplication = "0100db3011e8c000"
 	superAnimalRoyaleHost        = "d36d.playfabapi.com"
+	groundedTitle                = "DB8C6"
+	groundedApplication          = "01006f301ae9c000"
+	groundedHost                 = "db8c6.playfabapi.com"
 
 	// DOOM + DOOM II (2024, KEX) on Switch. Switch application from
 	// Blawar/titledb (US.en.json, nsuId 70010000078053). The PlayFab TitleId
@@ -43,6 +46,7 @@ func defaultTitles() map[string]titleConfig {
 		minecraftHost:         {Title: minecraftTitle, Application: minecraftApplication, Host: minecraftHost},
 		coreKeeperHost:        {Title: coreKeeperTitle, Application: coreKeeperApplication, Host: coreKeeperHost},
 		superAnimalRoyaleHost: {Title: superAnimalRoyaleTitle, Application: superAnimalRoyaleApplication, Host: superAnimalRoyaleHost},
+		groundedHost:          {Title: groundedTitle, Application: groundedApplication, Host: groundedHost},
 	}
 	for _, extra := range titlesFromEnv() {
 		if _, reserved := titles[extra.Host]; !reserved {

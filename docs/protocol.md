@@ -1,20 +1,28 @@
 # Protocol: playfab
 
 The service runs separately from both nx-baas and NPLN. nx-baas terminates the
-existing console TLS and forwards `94845.playfabapi.com` and `20ca2.playfabapi.com` when
-`NX_PLAYFAB_URL` is configured. Unsupported PlayFab titles retain their 503
-response. Nintendo credential verification remains in nx-baas.
+existing console TLS and forwards `94845.playfabapi.com`, `20ca2.playfabapi.com`,
+`d36d.playfabapi.com`, and `db8c6.playfabapi.com` when `NX_PLAYFAB_URL` is
+configured. Unsupported PlayFab titles retain their 503 response. Nintendo
+credential verification remains in nx-baas.
 
 | API | Behavior |
 | --- | --- |
-| `POST /Client/LoginWithNintendoServiceAccount` | Proves `IdentityToken` through nx-baas, checks the verified application, creates/loads the local title player, returns a session ticket and title-player entity token |
+| `POST /Client/LoginWithNintendoServiceAccount` | Proves `IdentityToken` (or older `Token`) through nx-baas, checks the verified application, creates/loads the local title player, records `NintendoSwitchAccount` link, returns a session ticket and title-player entity token |
+| `POST /Client/LoginWithXbox`, `POST /Client/LinkXboxAccount`, `POST /Client/UnlinkXboxAccount` | Verifies `XBL3.0` XSTS tokens through `XBL_INTERNAL_URL` (`/internal/v1/xsts/verify`) and links/unlinks `XboxLive` XUIDs in `playfab_platform_links` |
+| `POST /Client/GetPlayerProfile`, `POST /Client/UpdateUserTitleDisplayName` | Returns local player profile with `LinkedAccounts` (`NintendoSwitchAccount`, `XboxLive`); caches title display name in memory without persisting player identity columns in SQL |
+| `POST /Client/GetTitleData`, `POST /Client/GetUserReadOnlyData`, `POST /Client/GetUserData`, `POST /Client/UpdateUserData` | Empty title/read-only data (client defaults); per-account `playfab_user_data` key/value storage |
+| `POST /Client/GetPlayFabIDsFromNintendoServiceAccountIds`, `POST /Client/GetPlayFabIDsFromXboxLiveIDs`, `POST /Client/GetFriendsList`, `POST /Client/AddFriend`, `POST /Client/RemoveFriend` | Platform-ID-to-PlayFabID resolution and per-title PlayFab friends (`playfab_friends`) |
+| `POST /Client/ExecuteCloudScript` | Grounded Revision 80 room directory (`CreateGameRoom` returning string room ID, `UpdateGameRoom`, `GetUserGameRooms` returning array of room objects, `DestroyGameRoom`) |
 | `POST /Client/GetUserInventory` | When the title is listed in `PLAYFAB_REWARDS_TITLES`, authenticates `X-Authentication` and returns the linked Rewards balance (clamped to `int32`) and owned/base items (frozen or unlinked accounts receive zero balance and an empty inventory); otherwise HTTP 503 |
 | `POST /Client/GetCatalogItems` | When enabled for the title, returns active Rewards offers priced in the configured currency; otherwise HTTP 503 |
 | `POST /Client/GetStoreItems` | When enabled for the title, returns active Rewards offers as PlayFab `Store` entries; otherwise HTTP 503 |
 | `POST /Client/PurchaseItem` | When enabled for the title, verifies `VirtualCurrency` and server-side offer `Price` and redeems once via a deterministic `trans_id` (already-owned retries return HTTP 200 with `UnitPrice: 0`); otherwise HTTP 503 |
 | `POST /Authentication/GetEntityToken` | Exchanges `X-Authentication` or refreshes `X-EntityToken`, rechecks account locks and linkage, returns the same entity with renewed expiry |
 | `POST /MultiplayerServer/ListPartyQosServers` | When enabled, advertises the service's bound UDP beacon in `UkSouth`; otherwise HTTP 503 |
-| Other operations, including `/Party/RequestParty` | PlayFab `ServiceUnavailable` envelope, HTTP 503 |
+| `POST /Party/RequestParty` | When `PLAYFAB_PARTY_ADDR` and `PLAYFAB_PARTY_HOST` are configured, authenticates `X-EntityToken`, decodes `SessionCookie`, registers the network on the embedded DTLS 1.2 / XRNM 1.5 / Cofa 3.9 relay (`internal/party`), and returns the validated `Allocation`; otherwise HTTP 503 |
+| `POST /Event/WriteEvents` | Authenticates `X-EntityToken` and accepts event batches (`AssignedEventIds: []`) |
+| Other operations | PlayFab `ServiceUnavailable` envelope, HTTP 503 |
 
 Responses use the SDK's `code`, `status`, `data` envelope. Credentials are
 separate HMAC-authenticated local token types with a one-hour lifetime, scoped
@@ -73,13 +81,23 @@ The Nintendo service-account login and entity exchange use separate title player
 The Switch client's choice of login operation still needs confirmation. No Xbox authentication,
 Realms, Marketplace, or featured server discovery is provided by this route.
 
+Grounded on Switch uses PlayFab `DB8C6` and Switch application `01006F301AE9C000`.
+Both Switch-only (Crossplay OFF) and Cross-Platform Play (Crossplay ON) use
+`LoginWithNintendoServiceAccount`, `GetPlayerProfile`, `UpdateUserTitleDisplayName`,
+`GetTitleData`, `GetUserReadOnlyData`, CloudScript Revision 80 (`CreateGameRoom`,
+`UpdateGameRoom`, `GetUserGameRooms`, `DestroyGameRoom`), and the embedded PlayFab
+Party 1.8.5 DTLS/XRNM/Cofa relay (`internal/party/relay.go`, clean relay-only mode
+with `directPeerConnectivityOptions = 0x00` and deterministic reuse-averse endpoint
+ID allocation). Crossplay ON adds `LinkXboxAccount` and `GetPlayFabIDsFromXboxLiveIDs`
+backed by `openpak/xbl`.
+
 Core Keeper on Switch uses PlayFab `94845`, application `010070201D1BA000`. Super Animal Royale on Switch uses PlayFab `D36D`, application `0100DB3011E8C000` (recovered from `PlayFabSharedSettings` in Switch update `v1703936`). DOOM +
-DOOM II (application `01008CB01E52E000`) is registered second; its tenant is built but stays off
+DOOM II (application `01008CB01E52E000`) is registered optionally; its tenant stays off
 until its PlayFab TitleId is captured ([doom-doom2.md](doom-doom2.md)). The
 [Core Keeper flow](core-keeper-flow.md) records the login, allocation, descriptor integrity,
-presence and invitation gates. `internal/party` holds reviewed allocation models, connection
-validation and the region placement rule (`placement.go`); the allocation endpoint and relay
-transport are not implemented. Requirements:
+presence and invitation gates. `internal/party` holds the allocation models, connection
+validation, region placement rule (`placement.go`), and the DTLS 1.2 / XRNM 1.5 / Cofa 3.9
+relay (`relay.go`). Requirements:
 [Core Keeper requirements](../../npln/titles/core-keeper/docs/playfab-requirements.md).
 
 ## Contract sources

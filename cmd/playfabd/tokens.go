@@ -91,3 +91,42 @@ func (s *server) verify(token, audience, title string, now time.Time) (credentia
 	}
 	return c, nil
 }
+
+// verifyEntityForParty validates an EntityToken presented inside PlayFab Party
+// Cofa AuthenticationRequest (0x11) against any configured title.
+func (s *server) verifyEntityForParty(token, entityID string) error {
+	now := s.now().UTC()
+	bad := errors.New("invalid entity token")
+	if len(token) > 8192 {
+		return bad
+	}
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 || parts[0] != tokenPrefix(entityAudience) {
+		return bad
+	}
+	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil {
+		return bad
+	}
+	mac := hmac.New(sha256.New, s.state.signingKey())
+	mac.Write([]byte(parts[0] + "." + parts[1]))
+	if !hmac.Equal(sig, mac.Sum(nil)) {
+		return bad
+	}
+	var c credential
+	b, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil || json.Unmarshal(b, &c) != nil {
+		return bad
+	}
+	if c.Issuer != tokenIssuer || c.Audience != entityAudience || c.ExpiresAt <= now.Unix() || c.IssuedAt > now.Unix() || c.Nonce == "" {
+		return bad
+	}
+	if !strings.EqualFold(c.EntityID, entityID) {
+		return bad
+	}
+	p, ok := s.state.player(c.TitleID, c.AccountID)
+	if !ok || c.Subject != p.PlayFabID || c.EntityID != p.EntityID {
+		return bad
+	}
+	return nil
+}
