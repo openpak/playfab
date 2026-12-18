@@ -75,7 +75,7 @@ type Config struct {
 // NewRelay starts a DTLS 1.2 UDP listener for PlayFab Party clients.
 func NewRelay(cfg Config) (*Relay, error) {
 	if cfg.ListenAddr == "" {
-		cfg.ListenAddr = ":3076"
+		cfg.ListenAddr = ":22653"
 	}
 	cert, thumb, err := LoadOrCreateCert(cfg.CertDir)
 	if err != nil {

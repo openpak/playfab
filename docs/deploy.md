@@ -23,7 +23,7 @@ and invalidates credentials. A failed mapping write never reports success.
 | `NX_INTERNAL_KEY` | Required; same key as nx-baas. `OPENPAK_INTERNAL_KEY` is a fallback. |
 | `XBL_INTERNAL_URL` | Optional; `openpak/xbl` internal URL (e.g. `http://127.0.0.1:23513`) for Xbox Live XSTS verification (`LinkXboxAccount`, `LoginWithXbox`) |
 | `XBL_INTERNAL_KEY` | Optional; `X-Internal-Key` for `openpak/xbl` (defaults to `NX_INTERNAL_KEY`) |
-| `PLAYFAB_PARTY_ADDR` | Optional; UDP listen address for the PlayFab Party 1.8.5 DTLS/XRNM/Cofa relay (e.g. `:3076`). Allow this UDP port through host and cloud firewalls. |
+| `PLAYFAB_PARTY_ADDR` | Optional; UDP listen address for the PlayFab Party 1.8.5 DTLS/XRNM/Cofa relay (e.g. `:22653`). Allow this UDP port through host and cloud firewalls. |
 | `PLAYFAB_PARTY_HOST` | Required when `PLAYFAB_PARTY_ADDR` is set; reachable hostname or IPv4 returned by `POST /Party/RequestParty` |
 | `PLAYFAB_PARTY_CERT_DIR` | Optional; directory for the relay's self-signed DTLS certificate (`party-dtls.pem`, `party-dtls.key`). Uses an ephemeral self-signed cert when unset. |
 

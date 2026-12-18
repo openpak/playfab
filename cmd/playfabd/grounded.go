@@ -210,7 +210,10 @@ func stringField(m map[string]any, key string) string {
 // --- Session Auth Helper ---
 
 func (s *server) requireSession(w http.ResponseWriter, r *http.Request, cfg titleConfig) (credential, bool) {
-	tickets := r.Header.Values("X-Authentication")
+	// PlayFab Client APIs send SessionTicket in X-Authorization (while
+	// /Authentication/GetEntityToken uses X-Authentication); accept either.
+	tickets := append([]string(nil), r.Header.Values("X-Authorization")...)
+	tickets = append(tickets, r.Header.Values("X-Authentication")...)
 	if len(tickets) != 1 || len(r.Header.Values("X-SecretKey")) != 0 {
 		failure(w, 401, "NotAuthenticated", 1074, "A session ticket is required.")
 		return credential{}, false

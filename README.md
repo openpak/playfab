@@ -32,7 +32,7 @@ OpenPak's PlayFab Server.
 | HTTP API | PlayFab-compatible API, reached through nx-baas | TCP 22650 |
 | Health | `GET /health` | TCP 22651 |
 | Party QoS beacon (optional) | UDP beacon, when `PLAYFAB_QOS_ADDR` is set | UDP 3075 |
-| Party relay (optional) | PlayFab Party 1.8.5 DTLS 1.2 / XRNM 1.5 / Cofa 3.9 relay, when `PLAYFAB_PARTY_ADDR` is set | UDP 3076 (configurable) |
+| Party relay (optional) | PlayFab Party 1.8.5 DTLS 1.2 / XRNM 1.5 / Cofa 3.9 relay, when `PLAYFAB_PARTY_ADDR` is set | UDP 22653 (configurable) |
 
 ## Run
 
@@ -53,7 +53,7 @@ GOWORK=off go build ./cmd/playfabd
 | `NX_INTERNAL_KEY` | Required; same key as nx-baas. `OPENPAK_INTERNAL_KEY` is a fallback. |
 | `XBL_INTERNAL_URL` | Optional; `openpak/xbl` internal URL (e.g. `http://127.0.0.1:23513`) for `LinkXboxAccount` / `LoginWithXbox` XSTS verification |
 | `XBL_INTERNAL_KEY` | Optional; `X-Internal-Key` for `openpak/xbl` (defaults to `NX_INTERNAL_KEY`) |
-| `PLAYFAB_PARTY_ADDR` | Optional; UDP listen address for the embedded PlayFab Party DTLS/XRNM relay (e.g. `:3076`) |
+| `PLAYFAB_PARTY_ADDR` | Optional; UDP listen address for the embedded PlayFab Party DTLS/XRNM relay (e.g. `:22653`) |
 | `PLAYFAB_PARTY_HOST` | Required when `PLAYFAB_PARTY_ADDR` is set; reachable hostname or IPv4 advertised in `POST /Party/RequestParty` |
 | `PLAYFAB_PARTY_CERT_DIR` | Optional; directory to persist the relay's self-signed DTLS X.509 certificate (`party-dtls.pem`/`party-dtls.key`) |
 

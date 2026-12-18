@@ -34,7 +34,7 @@ func main() {
 	dbURL := flag.String("database-url", os.Getenv("PLAYFAB_DATABASE_URL"), "Postgres URL (env PLAYFAB_DATABASE_URL)")
 	qosAddr := flag.String("qos-addr", os.Getenv("PLAYFAB_QOS_ADDR"), "optional Party UDP beacon address (port 3075)")
 	qosHost := flag.String("qos-host", os.Getenv("PLAYFAB_QOS_HOST"), "reachable IPv4 address of the Party beacon")
-	partyAddr := flag.String("party-addr", os.Getenv("PLAYFAB_PARTY_ADDR"), "optional PlayFab Party DTLS/XRNM relay UDP address (e.g. :3076)")
+	partyAddr := flag.String("party-addr", os.Getenv("PLAYFAB_PARTY_ADDR"), "optional PlayFab Party DTLS/XRNM relay UDP address (e.g. :22653)")
 	partyHost := flag.String("party-host", os.Getenv("PLAYFAB_PARTY_HOST"), "reachable hostname or IPv4 of the PlayFab Party relay")
 	partyCertDir := flag.String("party-cert-dir", env("PLAYFAB_PARTY_CERT_DIR", ""), "optional directory to persist self-signed Party DTLS cert")
 	flag.Parse()

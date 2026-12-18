@@ -96,7 +96,7 @@ func TestGroundedEndToEndFlow(t *testing.T) {
 	w := callHost(s, groundedHost, "/Client/LoginWithNintendoServiceAccount",
 		`{"TitleId":"DB8C6","Token":"proven-nintendo-token","CreateAccount":true}`, nil)
 	login := loginData(t, w)
-	sessionHdr := map[string]string{"X-Authentication": login.SessionTicket}
+	sessionHdr := map[string]string{"X-Authorization": login.SessionTicket}
 	entityHdr := map[string]string{"X-EntityToken": login.EntityToken.EntityToken}
 
 	// 2. Post-login step 1: GetPlayerProfile (NintendoSwitchAccount linked).
