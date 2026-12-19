@@ -326,10 +326,13 @@ func TestRelayEndToEndTwoClients(t *testing.T) {
 	dev1[0] = 0x11
 	c1.handshake(netID, dev1, 0x10101010)
 
-	// 1. NetworkInformation (0x20) with directPeer=0 and localDeviceIndex=1.
+	// 1. NetworkInformation (0x20) with directPeer=0, localDeviceIndex=1, and 1-based XRNM wSeq=1.
 	sub := c1.nextSub(3 * time.Second)
 	if sub.ChannelID != XRNMChanAdmin || sub.Payload[0] != CofaR2CNetworkInformation {
 		t.Fatalf("expected NetworkInformation, got ch=%d op=0x%02x", sub.ChannelID, sub.Payload[0])
+	}
+	if !sub.HasSeq || sub.Seq != 1 {
+		t.Fatalf("expected first reliable sequential sub wSeq=1, got hasSeq=%v seq=%d", sub.HasSeq, sub.Seq)
 	}
 	if sub.Payload[15] != 0x00 {
 		t.Fatalf("expected directPeer=0x00, got 0x%02x", sub.Payload[15])
@@ -338,10 +341,13 @@ func TestRelayEndToEndTwoClients(t *testing.T) {
 		t.Fatalf("expected localDeviceIndex=1, got %d", devIdx)
 	}
 
-	// 2. RemoteInvitationCreated (0x14) for initial invitation.
+	// 2. RemoteInvitationCreated (0x14) for initial invitation (wSeq=2).
 	sub = c1.nextSub(3 * time.Second)
 	if sub.Payload[0] != CofaR2CRemoteInvitationCreated {
 		t.Fatalf("expected RemoteInvitationCreated, got 0x%02x", sub.Payload[0])
+	}
+	if !sub.HasSeq || sub.Seq != 2 {
+		t.Fatalf("expected second reliable sequential sub wSeq=2, got hasSeq=%v seq=%d", sub.HasSeq, sub.Seq)
 	}
 
 	// 3. Authenticate with bad token -> 0x02, then good token -> 0x01, then reauth -> 0x08.
@@ -421,6 +427,9 @@ func TestRelayEndToEndTwoClients(t *testing.T) {
 	cc, err := ParseCreateChannelSub(s.Payload)
 	if err != nil {
 		t.Fatalf("ParseCreateChannelSub: %v", err)
+	}
+	if cc.CreateCount != 0 {
+		t.Fatalf("expected first CREATE_CHANNEL createCount=0, got %d", cc.CreateCount)
 	}
 	if cc.ChannelData[0] != 0x03 || cc.ChannelData[1] != EndpointDomainPublic || binary.LittleEndian.Uint16(cc.ChannelData[2:4]) != 4 {
 		t.Fatalf("unexpected c1 endpoint metadata on c2: %x", cc.ChannelData)

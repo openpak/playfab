@@ -393,11 +393,12 @@ type partyClient struct {
 	lastRecvTime time.Time
 
 	// Outbound XRNM state (guarded by sendMu).
-	sendMu        sync.Mutex
-	sendNextPktID uint16
-	outChanSeq    map[uint32]uint16
-	unacked       map[uint16]*sentPkt
-	sendNEL       uint16
+	sendMu         sync.Mutex
+	sendNextPktID  uint16
+	outCreateCount uint16
+	outChanSeq     map[uint32]uint16
+	unacked        map[uint16]*sentPkt
+	sendNEL        uint16
 
 	closed    chan struct{}
 	closeOnce sync.Once
@@ -1170,20 +1171,25 @@ func (c *partyClient) sendAdmin(payload []byte) {
 }
 
 func (c *partyClient) sendCreateChannel(chID uint32, channelData []byte) {
+	c.sendMu.Lock()
+	createCount := c.outCreateCount
+	c.outCreateCount++
 	sub := XRNMSub{
 		SubType:    XRNMSubCreateChannel,
 		Reliable:   true,
 		Sequential: false,
 		ChannelID:  chID,
-		Payload:    EncodeCreateChannelSub(0, 1, channelData),
+		Payload:    EncodeCreateChannelSub(0, createCount, channelData),
 	}
-	c.sendSubLockedPacket(sub)
+	raw := c.buildOutboundPacketLocked(sub)
+	c.sendMu.Unlock()
+	_, _ = c.conn.Write(raw)
 }
 
 func (c *partyClient) sendTerminateChannel(chID uint32, termData []byte) {
 	c.sendMu.Lock()
+	c.outChanSeq[chID]++
 	seq := c.outChanSeq[chID]
-	c.outChanSeq[chID] = seq + 1
 	sub := XRNMSub{
 		SubType:    XRNMSubTerminateChannel,
 		Reliable:   true,
@@ -1203,8 +1209,14 @@ func (c *partyClient) sendChannelData(chID uint32, payload []byte, reliable, seq
 		c.sendMu.Lock()
 		var seq uint16
 		if sequential {
+			// XRNM 1.5 CXrnmRecvChannel initializes m_wLastRelSeqCount = 0 and
+			// expects (m_wLastRelSeqCount + 1) for reliable sequential subs
+			// (1, 2, 3, ...), and m_wLastRelSeqCount without incrementing for
+			// unreliable sequential subs.
+			if reliable {
+				c.outChanSeq[chID]++
+			}
 			seq = c.outChanSeq[chID]
-			c.outChanSeq[chID] = seq + 1
 		}
 		sub := XRNMSub{
 			SubType:    XRNMSubData,
@@ -1231,8 +1243,8 @@ func (c *partyClient) sendChannelData(chID uint32, payload []byte, reliable, seq
 	binary.BigEndian.PutUint32(firstChunk[:4], total)
 	copy(firstChunk[4:], payload[:firstMax])
 
+	c.outChanSeq[chID]++
 	seq := c.outChanSeq[chID]
-	c.outChanSeq[chID] = seq + 1
 	packets = append(packets, c.buildOutboundPacketLocked(XRNMSub{
 		SubType:    XRNMSubFragmentStart,
 		Reliable:   true,
@@ -1248,8 +1260,8 @@ func (c *partyClient) sendChannelData(chID uint32, payload []byte, reliable, seq
 		if end > len(payload) {
 			end = len(payload)
 		}
+		c.outChanSeq[chID]++
 		seq = c.outChanSeq[chID]
-		c.outChanSeq[chID] = seq + 1
 		packets = append(packets, c.buildOutboundPacketLocked(XRNMSub{
 			SubType:    XRNMSubData,
 			Reliable:   true,
@@ -1267,13 +1279,6 @@ func (c *partyClient) sendChannelData(chID uint32, payload []byte, reliable, seq
 			return
 		}
 	}
-}
-
-func (c *partyClient) sendSubLockedPacket(sub XRNMSub) {
-	c.sendMu.Lock()
-	raw := c.buildOutboundPacketLocked(sub)
-	c.sendMu.Unlock()
-	_, _ = c.conn.Write(raw)
 }
 
 func (c *partyClient) buildOutboundPacketLocked(sub XRNMSub) []byte {
