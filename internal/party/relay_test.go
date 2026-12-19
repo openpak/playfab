@@ -573,3 +573,80 @@ func TestUnwrapXRNMUnencryptedDataPacket(t *testing.T) {
 		t.Fatalf("expected channelType=1 createCount=0, got %+v", cc)
 	}
 }
+
+func TestCofaVersionNegotiation(t *testing.T) {
+	if got := NegotiateCofaMinor(9); got != 9 {
+		t.Fatalf("NegotiateCofaMinor(9) = %d, want 9", got)
+	}
+	if got := NegotiateCofaMinor(10); got != 10 {
+		t.Fatalf("NegotiateCofaMinor(10) = %d, want 10", got)
+	}
+	if got := NegotiateCofaMinor(8); got != 9 {
+		t.Fatalf("NegotiateCofaMinor(8) = %d, want 9", got)
+	}
+	if got := NegotiateCofaMinor(12); got != 10 {
+		t.Fatalf("NegotiateCofaMinor(12) = %d, want 10", got)
+	}
+
+	relay, err := NewRelay(Config{ListenAddr: "127.0.0.1:0", PublicHost: "127.0.0.1"})
+	if err != nil {
+		t.Fatalf("NewRelay: %v", err)
+	}
+	defer relay.Close()
+
+	devID, _ := ParseGUID("33333333-4444-5555-6666-777777777777")
+	netID, err := relay.RegisterNetwork("a506772d-5a5b-f947-a73a-e2679892a561", CreationCookie{
+		Version:                      4,
+		MaxUsers:                     8,
+		MaxDevices:                   8,
+		MaxUsersPerDevice:            1,
+		MaxDevicesPerUser:            1,
+		MaxPublicEndpointsPerDevice:  1,
+		MaxPrivateEndpointsPerDevice: 0,
+	})
+	if err != nil {
+		t.Fatalf("RegisterNetwork: %v", err)
+	}
+
+	for _, wantMinor := range []uint8{9, 10} {
+		tc := dialTestClient(t, relay.listener.Addr().String(), relay.Thumbprint())
+		req := EncodeConnectRequest(ConnectRequest{
+			ProtoMajor:      1,
+			ProtoMinor:      5,
+			RecvPoolSize:    100,
+			NormalAckPeriod: 16,
+			LazyAckPeriod:   200,
+			ClientLinkID:    0x20000000 + uint32(wantMinor),
+			ClientTimestamp: 1234,
+			MaxSendChannels: 1024,
+			DefEncSendChans: 2,
+			LinkRequestPayload: EncodeDeviceInfoV5(DeviceInfoV5{
+				NetworkID:        netID,
+				DeviceInstanceID: devID,
+				ProtoMajor:       3,
+				ProtoMinor:       wantMinor,
+				Platform:         4,
+			}),
+		})
+		if _, err := tc.conn.Write(req); err != nil {
+			tc.close()
+			t.Fatalf("write CONNECTREQUEST minor=%d: %v", wantMinor, err)
+		}
+		buf := make([]byte, 2048)
+		_ = tc.conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		n, err := tc.conn.Read(buf)
+		tc.close()
+		if err != nil {
+			t.Fatalf("read CONNECTACCEPT minor=%d: %v", wantMinor, err)
+		}
+		body, err := UnwrapXRNM(buf[:n])
+		if err != nil || len(body) < 37 || body[0] != XRNMPktConnectAccept {
+			t.Fatalf("invalid CONNECTACCEPT minor=%d: err=%v len=%d", wantMinor, err, len(body))
+		}
+		// CONNECTACCEPT header is 32 bytes (29 + 1 flags + 2 encCh), followed by CofaRelayConnectionAcceptedMessageV2 (5 bytes).
+		acceptPayload := body[32:]
+		if len(acceptPayload) < 5 || acceptPayload[0] != 0x02 || acceptPayload[1] != 3 || acceptPayload[2] != wantMinor {
+			t.Fatalf("minor=%d: got CofaRelayConnectionAcceptedV2=%x, want 02 03 %02x 00 00", wantMinor, acceptPayload, wantMinor)
+		}
+	}
+}

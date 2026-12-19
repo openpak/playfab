@@ -46,7 +46,7 @@ type Stats struct {
 	PacketsRelayed uint64 `json:"packets_relayed"`
 }
 
-// Relay implements a PlayFab Party 1.8.5 (DTLS 1.2 + XRNM 1.5 + Cofa 3.9)
+// Relay implements a PlayFab Party (DTLS 1.2 + XRNM 1.5 + Cofa 3.9/3.10)
 // relay server running in clean relay-only mode.
 type Relay struct {
 	mu            sync.RWMutex
@@ -730,7 +730,7 @@ func (c *partyClient) handleConnectRequest(body []byte) {
 		maxCh = 1024
 	}
 	serverTS := uint32(time.Now().UnixMilli())
-	accept := EncodeConnectAccept(req.ClientLinkID, c.serverLinkID, req.ClientTimestamp, serverTS, maxCh, EncodeConnectAcceptedV2())
+	accept := EncodeConnectAccept(req.ClientLinkID, c.serverLinkID, req.ClientTimestamp, serverTS, maxCh, EncodeConnectAcceptedV2For(devInfo.ProtoMinor))
 	_ = c.writeRaw(accept)
 }
 
@@ -763,7 +763,7 @@ func (c *partyClient) handleConnectComplete(body []byte) {
 	netw.lastActivity = time.Now()
 	netw.mu.Unlock()
 
-	log.Printf("[party] device %d joined network %s (%s)", devIdx, FormatGUID(c.deviceInfo.NetworkID), c.conn.RemoteAddr())
+	log.Printf("[party] device %d joined network %s (cofa=%d.%d, %s)", devIdx, FormatGUID(c.deviceInfo.NetworkID), c.deviceInfo.ProtoMajor, c.deviceInfo.ProtoMinor, c.conn.RemoteAddr())
 }
 
 // sendInitialNetworkSync delivers NetworkInformation (0x20), active invitations,

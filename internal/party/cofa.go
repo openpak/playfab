@@ -6,10 +6,13 @@ import (
 	"fmt"
 )
 
-// Cofa 3.9 application protocol constants (Little-Endian).
+// Cofa application protocol constants (Little-Endian).
+// Relay supports Cofa 3.9 (PlayFab Party 1.8.x, e.g. Grounded) through
+// Cofa 3.10 (PlayFab Party 1.10.x, e.g. Core Keeper).
 const (
-	CofaMajorVersion uint8 = 3
-	CofaMinorVersion uint8 = 9
+	CofaMajorVersion    uint8 = 3
+	CofaMinorVersion    uint8 = 9
+	CofaMaxMinorVersion uint8 = 10
 )
 
 // Client -> Relay administrative opcodes (wireChannelId = 1).
@@ -102,9 +105,29 @@ func EncodeDeviceInfoV5(d DeviceInfoV5) []byte {
 	return out
 }
 
-// EncodeConnectAcceptedV2 returns CofaRelayConnectionAcceptedMessageV2 (5 bytes).
+// NegotiateCofaMinor picks a compatible Cofa minor version for a Cofa 3.x client.
+// Party.nro rejects any relay minor version lower than its own, so clients
+// speaking 3.9 receive 3.9 and clients speaking 3.10 receive 3.10.
+func NegotiateCofaMinor(clientMinor uint8) uint8 {
+	if clientMinor <= CofaMinorVersion {
+		return CofaMinorVersion
+	}
+	if clientMinor >= CofaMaxMinorVersion {
+		return CofaMaxMinorVersion
+	}
+	return clientMinor
+}
+
+// EncodeConnectAcceptedV2 returns CofaRelayConnectionAcceptedMessageV2 (5 bytes)
+// using the default Cofa minor version (3.9).
 func EncodeConnectAcceptedV2() []byte {
-	return []byte{0x02, CofaMajorVersion, CofaMinorVersion, 0x00, 0x00}
+	return EncodeConnectAcceptedV2For(CofaMinorVersion)
+}
+
+// EncodeConnectAcceptedV2For returns CofaRelayConnectionAcceptedMessageV2 (5 bytes)
+// negotiated for the client's requested Cofa minor version.
+func EncodeConnectAcceptedV2For(clientMinor uint8) []byte {
+	return []byte{0x02, CofaMajorVersion, NegotiateCofaMinor(clientMinor), 0x00, 0x00}
 }
 
 // EncodeNetworkInformation builds NetworkInformation (0x20, 18 bytes).

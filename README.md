@@ -14,7 +14,7 @@ OpenPak's PlayFab Server.
 | Game | Network | Title ID | Module |
 | --- | --- | --- | --- |
 | Minecraft Bedrock | Nintendo Switch | `0100D71004694000` | PlayFab TitleId `20CA2` (Nintendo service-account login and entity tokens; optional Rewards shop) |
-| [Core Keeper](https://openpak.org/titles#t-72356) | Nintendo Switch | `010070201D1BA000` | PlayFab TitleId `94845` |
+| [Core Keeper](https://openpak.org/titles#t-72356) | Nintendo Switch | `010070201D1BA000` | PlayFab TitleId `94845` (Nintendo service-account login, entity tokens, Party QoS, PlayFab Party Cofa 3.10 relay, Rewards session tracking) |
 | Super Animal Royale | Nintendo Switch | `0100DB3011E8C000` | PlayFab TitleId `D36D` (recovered from Switch `v1703936` `PlayFabSharedSettings`; optional Rewards shop) |
 | Grounded | Nintendo Switch | `01006F301AE9C000` | PlayFab TitleId `DB8C6` (profile, user data, friends, Xbox Live linking, CloudScript rooms, PlayFab Party relay) |
 | [DOOM + DOOM II](https://openpak.org/titles#t-72353) | Nintendo Switch | `01008CB01E52E000` | PlayFab TitleId `—`; optional tenant (`PLAYFAB_DOOM_TITLE`) |
@@ -32,7 +32,7 @@ OpenPak's PlayFab Server.
 | HTTP API | PlayFab-compatible API, reached through nx-baas | TCP 22650 |
 | Health | `GET /health` | TCP 22651 |
 | Party QoS beacon (optional) | UDP beacon, when `PLAYFAB_QOS_ADDR` is set | UDP 3075 |
-| Party relay (optional) | PlayFab Party 1.8.5 DTLS 1.2 / XRNM 1.5 / Cofa 3.9 relay, when `PLAYFAB_PARTY_ADDR` is set | UDP 22653 (configurable) |
+| Party relay (optional) | PlayFab Party DTLS 1.2 / XRNM 1.5 / Cofa 3.9–3.10 relay, when `PLAYFAB_PARTY_ADDR` is set | UDP 22653 (configurable) |
 
 ## Run
 

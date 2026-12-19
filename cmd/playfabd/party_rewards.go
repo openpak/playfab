@@ -16,6 +16,7 @@ import (
 // to OpenPak Rewards under game_sessions.<slug>.
 var partySessionMetrics = map[string]string{
 	"DB8C6": "game_sessions.grounded",
+	"94845": "game_sessions.core-keeper",
 }
 
 // isNumericSearchHandle reports whether a room's SearchHandleId is a decimal

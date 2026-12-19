@@ -88,3 +88,28 @@ func TestBuildPartySessionRoomsSkipsSwitchNEX(t *testing.T) {
 		t.Fatalf("expected Crossplay room to be tracked, got %+v", rooms)
 	}
 }
+
+func TestBuildPartySessionRoomsTracksCoreKeeper(t *testing.T) {
+	s, _, _ := testServiceWithApp(t, coreKeeperApplication)
+
+	now := s.now().UTC()
+	p1, _, err := s.state.login("94845", "11111111-1111-1111-1111-111111111111", true, now)
+	if err != nil {
+		t.Fatalf("login p1: %v", err)
+	}
+	p2, _, err := s.state.login("94845", "22222222-2222-2222-2222-222222222222", true, now)
+	if err != nil {
+		t.Fatalf("login p2: %v", err)
+	}
+
+	snap := []party.NetworkSnapshot{{
+		NetworkID: "a506772d-5a5b-f947-a73a-e2679892a561",
+		TitleID:   "94845",
+		EntityIDs: []string{p1.EntityID, p2.EntityID},
+	}}
+
+	rooms := s.buildPartySessionRooms(snap)
+	if len(rooms) != 1 || rooms[0].Metric != "game_sessions.core-keeper" || len(rooms[0].Accounts) != 2 {
+		t.Fatalf("expected Core Keeper Party room to be tracked, got %+v", rooms)
+	}
+}
