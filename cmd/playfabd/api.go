@@ -295,7 +295,7 @@ func (s *server) login(w http.ResponseWriter, r *http.Request, cfg titleConfig) 
 	result := loginResult{PlayFabID: p.PlayFabID, SessionTicket: ticket, EntityToken: entity, NewlyCreated: created, LastLoginTime: lastLogin,
 		SettingsForUser: map[string]bool{"GatherDeviceInfo": false, "GatherFocusInfo": false, "NeedsAttribution": false}}
 	if in.InfoRequestParameters != nil {
-		result.InfoResultPayload = combinedInfo(*in.InfoRequestParameters, p, id, created, now)
+		result.InfoResultPayload = combinedInfo(*in.InfoRequestParameters, p, id, created, now, s.buildLinkedAccounts(cfg.Title, id.AccountID, id.Nickname))
 	}
 	success(w, result)
 }

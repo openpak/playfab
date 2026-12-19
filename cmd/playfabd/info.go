@@ -22,7 +22,7 @@ type infoParams struct {
 
 // All game data is local to this new service. Empty collections mean no local
 // grants or records; never import or fabricate Microsoft purchases or friends.
-func combinedInfo(in infoParams, p titlePlayer, id identity, created bool, now time.Time) map[string]any {
+func combinedInfo(in infoParams, p titlePlayer, id identity, created bool, now time.Time, linkedAccounts []map[string]any) map[string]any {
 	account := map[string]any{"PlayFabId": p.PlayFabID, "Created": p.Created,
 		"NintendoSwitchAccountInfo": map[string]string{"NintendoSwitchAccountSubjectId": id.BaasUserID},
 		"TitleInfo":                 map[string]any{"TitlePlayerAccount": entityKey{p.EntityID, "title_player_account"}, "Created": p.Created, "FirstLogin": p.Created, "LastLogin": now, "DisplayName": id.Nickname}}
@@ -57,6 +57,12 @@ func combinedInfo(in infoParams, p titlePlayer, id identity, created bool, now t
 		}
 		if in.ProfileConstraints["ShowLastLogin"] {
 			profile["LastLogin"] = now
+		}
+		if in.ProfileConstraints["ShowLinkedAccounts"] {
+			if linkedAccounts == nil {
+				linkedAccounts = []map[string]any{}
+			}
+			profile["LinkedAccounts"] = linkedAccounts
 		}
 		out["PlayerProfile"] = profile
 	}

@@ -391,6 +391,7 @@ type partyClient struct {
 	recvSeen     [1024]bool
 	recvFrags    map[uint32]*fragState
 	lastRecvTime time.Time
+	diagCount    int
 
 	// Outbound XRNM state (guarded by sendMu).
 	sendMu        sync.Mutex
@@ -450,6 +451,7 @@ func (c *partyClient) run() {
 		c.lastRecvTime = time.Now()
 		body, err := UnwrapXRNM(buf[:n])
 		if err != nil {
+			log.Printf("[party] dev=%d unwrap err=%v len=%d", c.deviceIndex, err, n)
 			continue
 		}
 		c.handleXRNM(body)
@@ -550,6 +552,7 @@ func (c *partyClient) handleXRNM(body []byte) {
 	case pktType == XRNMPktConnectComplete:
 		c.handleConnectComplete(body)
 	case pktType == XRNMPktDisconnect:
+		log.Printf("[party] dev=%d recv DISCONNECT", c.deviceIndex)
 		c.close()
 	case pktType == XRNMPktDack:
 		if len(body) >= 4 {
@@ -693,11 +696,17 @@ func (c *partyClient) handleConnectComplete(body []byte) {
 func (c *partyClient) handleDataPacket(body []byte) {
 	pkt, err := ParseDataPacket(body)
 	if err != nil {
+		log.Printf("[party] dev=%d parse DATA err=%v hdr=%x len=%d", c.deviceIndex, err, body[:min(8, len(body))], len(body))
 		return
 	}
 	c.processPeerAck(pkt.NEL)
 
 	diff := seqDiff10(pkt.PktID, c.recvNEL)
+	if c.diagCount < 16 {
+		c.diagCount++
+		log.Printf("[party] dev=%d DATA hdr=%x pktID=%d peerNEL=%d recvNEL=%d diff=%d subs=%d len=%d",
+			c.deviceIndex, body[:min(6, len(body))], pkt.PktID, pkt.NEL, c.recvNEL, diff, len(pkt.Subs), len(body))
+	}
 	if diff < 0 {
 		// Duplicate packet; send DACK so peer clears its retransmit queue.
 		c.sendDack()
@@ -806,6 +815,7 @@ func (c *partyClient) handleAdminMessage(payload []byte) {
 	case CofaC2RAuthenticationRequest:
 		req, err := DecodeAuthRequest(payload)
 		if err != nil {
+			log.Printf("[party] dev=%d decode AuthReq err=%v len=%d", c.deviceIndex, err, len(payload))
 			return
 		}
 		status := CofaAuthStatusSucceeded

@@ -554,7 +554,7 @@ func (s *server) loginWithXbox(w http.ResponseWriter, r *http.Request, cfg title
 		SettingsForUser: map[string]bool{"GatherDeviceInfo": false, "GatherFocusInfo": false, "NeedsAttribution": false},
 	}
 	if in.InfoRequestParameters != nil {
-		result.InfoResultPayload = combinedInfo(*in.InfoRequestParameters, p, synthID, created, now)
+		result.InfoResultPayload = combinedInfo(*in.InfoRequestParameters, p, synthID, created, now, s.buildLinkedAccounts(cfg.Title, acctID, synthID.Nickname))
 	}
 	success(w, result)
 }
