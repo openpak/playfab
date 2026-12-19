@@ -27,6 +27,12 @@ type server struct {
 	party         *party.Relay
 	roomsOnce     sync.Once
 	rooms         *gameRoomStore
+	lobbiesOnce   sync.Once
+	lobbies       *lobbyStore
+	pubKeyOnce    sync.Once
+	pubKeyB64     string
+	pubKeyMod     string
+	pubKeyErr     error
 	routing       *routing.Client                                            // nil or no URL: federation off, home only
 	titles        map[string]titleConfig                                     // lowercase host -> title; defaultTitles()
 	rewards       map[string]*rewardsTitle                                   // uppercase PlayFab TitleId -> opt-in Rewards wallet
@@ -130,6 +136,16 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.login(rec, r, cfg)
 	case "/Client/LoginWithXbox":
 		s.loginWithXbox(rec, r, cfg)
+	case "/Client/LoginWithCustomID":
+		s.loginWithCustomID(rec, r, cfg)
+	case "/Client/GetTitlePublicKey":
+		s.getTitlePublicKey(rec, r, cfg)
+	case "/Client/GetUserPublisherData":
+		s.getUserPublisherData(rec, r, cfg)
+	case "/Client/UpdateUserPublisherData":
+		s.updateUserPublisherData(rec, r, cfg)
+	case "/Client/WritePlayerEvent":
+		s.writePlayerEvent(rec, r, cfg)
 	case "/Client/LinkXboxAccount":
 		s.linkXboxAccount(rec, r, cfg)
 	case "/Client/UnlinkXboxAccount":
@@ -176,6 +192,34 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.listPartyQosServers(rec, r, cfg)
 	case "/Party/RequestParty":
 		s.requestParty(rec, r, cfg)
+	case "/Catalog/Search":
+		s.catalogSearch(rec, r, cfg)
+	case "/Catalog/SearchStores":
+		s.catalogSearchStores(rec, r, cfg)
+	case "/Catalog/GetPublishedItem":
+		s.catalogGetPublishedItem(rec, r, cfg)
+	case "/Catalog/GetItemReviewSummary":
+		s.catalogGetItemReviewSummary(rec, r, cfg)
+	case "/Catalog/GetMyReview":
+		s.catalogGetMyReview(rec, r, cfg)
+	case "/Catalog/CreateOrUpdateReview":
+		s.catalogCreateOrUpdateReview(rec, r, cfg)
+	case "/Lobby/CreateLobby":
+		s.lobbyCreate(rec, r, cfg)
+	case "/Lobby/DeleteLobby":
+		s.lobbyDelete(rec, r, cfg)
+	case "/Lobby/FindLobbies", "/Lobby/FindFriendLobbies":
+		s.lobbyFind(rec, r, cfg)
+	case "/Lobby/GetLobby":
+		s.lobbyGet(rec, r, cfg)
+	case "/Lobby/UpdateLobby", "/Lobby/UpdateLobbyAsServer":
+		s.lobbyUpdate(rec, r, cfg)
+	case "/Lobby/JoinLobby", "/Lobby/JoinArrangedLobby", "/Lobby/JoinLobbyAsServer":
+		s.lobbyJoin(rec, r, cfg)
+	case "/Lobby/LeaveLobby", "/Lobby/LeaveLobbyAsServer", "/Lobby/RemoveMember":
+		s.lobbyLeaveOrRemove(rec, r, cfg)
+	case "/Lobby/InviteToLobby", "/Lobby/SubscribeToLobbyResource", "/Lobby/UnsubscribeFromLobbyResource", "/PubSub/ExtendConnectionLifetime":
+		s.lobbyNoopOK(rec, r, cfg)
 	default:
 		unavailable(rec)
 	}
@@ -189,7 +233,7 @@ func logOperation(path string) string {
 		return "unsupported"
 	}
 	switch parts[1] {
-	case "Client", "Authentication", "MultiplayerServer", "Lobby", "Match", "Party", "CloudScript", "Data", "Profile", "Event", "Events":
+	case "Client", "Authentication", "MultiplayerServer", "Lobby", "Match", "Party", "CloudScript", "Data", "Profile", "Event", "Events", "Catalog", "PubSub":
 	default:
 		return "unsupported"
 	}
@@ -329,21 +373,43 @@ func (s *server) getEntityToken(w http.ResponseWriter, r *http.Request, cfg titl
 		failure(w, 401, "NotAuthenticated", 1074, "Credential is invalid or expired.")
 		return
 	}
-	if in.Entity != nil && (in.Entity.ID != c.EntityID || in.Entity.Type != "title_player_account") {
-		failure(w, 403, "NotAuthenticated", 1074, "Requested entity does not match this credential.")
-		return
+	wantType := c.entityType()
+	if in.Entity != nil {
+		switch in.Entity.Type {
+		case "title_player_account":
+			if in.Entity.ID != "" && in.Entity.ID != pID(s, cfg.Title, c.AccountID, false) {
+				failure(w, 403, "NotAuthenticated", 1074, "Requested entity does not match this credential.")
+				return
+			}
+			wantType = "title_player_account"
+		case "master_player_account":
+			if in.Entity.ID != "" && in.Entity.ID != c.Subject {
+				failure(w, 403, "NotAuthenticated", 1074, "Requested entity does not match this credential.")
+				return
+			}
+			wantType = "master_player_account"
+		default:
+			failure(w, 403, "NotAuthenticated", 1074, "Requested entity does not match this credential.")
+			return
+		}
 	}
-	id, err := s.ids.lookup(r.Context(), map[string]uint64{"pid": c.PID})
-	if err != nil {
-		identityFailure(w, err)
-		return
-	}
-	if id.AccountID != c.AccountID || id.BaasUserID != c.BaasUserID || id.PID != c.PID {
-		failure(w, 401, "NotAuthenticated", 1074, "Linked identity changed.")
-		return
+	var id identity
+	if strings.HasPrefix(c.BaasUserID, "custom:") {
+		id = identity{PID: c.PID, AccountID: c.AccountID, BaasUserID: c.BaasUserID, Nickname: s.roomStore().getDisplayName(cfg.Title, c.Subject)}
+	} else {
+		var err error
+		id, err = s.ids.lookup(r.Context(), map[string]uint64{"pid": c.PID})
+		if err != nil {
+			identityFailure(w, err)
+			return
+		}
+		if id.AccountID != c.AccountID || id.BaasUserID != c.BaasUserID || id.PID != c.PID {
+			failure(w, 401, "NotAuthenticated", 1074, "Linked identity changed.")
+			return
+		}
 	}
 	p, _ := s.state.player(cfg.Title, c.AccountID)
-	result, err := s.entityToken(p, id, now)
+	result, err := s.entityTokenFor(p, id, wantType, now)
 	if err != nil {
 		unavailable(w)
 		return

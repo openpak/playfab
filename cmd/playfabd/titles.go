@@ -19,6 +19,7 @@ const (
 	minecraftTitle               = "20CA2"
 	minecraftApplication         = "0100d71004694000"
 	minecraftHost                = "20ca2.playfabapi.com"
+	minecraftCustomHost          = "b980a380.minecraft.playfabapi.com"
 	coreKeeperTitle              = "94845"
 	coreKeeperApplication        = "010070201d1ba000"
 	coreKeeperHost               = "94845.playfabapi.com"
@@ -44,6 +45,7 @@ type titleConfig struct {
 func defaultTitles() map[string]titleConfig {
 	titles := map[string]titleConfig{
 		minecraftHost:         {Title: minecraftTitle, Application: minecraftApplication, Host: minecraftHost},
+		minecraftCustomHost:   {Title: minecraftTitle, Application: minecraftApplication, Host: minecraftCustomHost},
 		coreKeeperHost:        {Title: coreKeeperTitle, Application: coreKeeperApplication, Host: coreKeeperHost},
 		superAnimalRoyaleHost: {Title: superAnimalRoyaleTitle, Application: superAnimalRoyaleApplication, Host: superAnimalRoyaleHost},
 		groundedHost:          {Title: groundedTitle, Application: groundedApplication, Host: groundedHost},

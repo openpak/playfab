@@ -1,0 +1,846 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/subtle"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const platformCustomID = "Custom"
+
+type lobbyRecord struct {
+	LobbyID                 string                    `json:"LobbyId"`
+	ConnectionString        string                    `json:"ConnectionString"`
+	AccessPolicy            string                    `json:"AccessPolicy"`
+	MaxPlayers              int                       `json:"MaxPlayers"`
+	MembershipLock          string                    `json:"MembershipLock"`
+	Owner                   entityKey                 `json:"Owner"`
+	OwnerMigrationPolicy    string                    `json:"OwnerMigrationPolicy"`
+	UseConnections          bool                      `json:"UseConnections"`
+	LobbyData               map[string]string         `json:"LobbyData"`
+	SearchData              map[string]string         `json:"SearchData"`
+	Members                 []lobbyMember             `json:"Members"`
+	ChangeNumber            int                       `json:"ChangeNumber"`
+	UpdatedAt               time.Time                 `json:"-"`
+}
+
+type lobbyMember struct {
+	MemberEntity entityKey         `json:"MemberEntity"`
+	MemberData   map[string]string `json:"MemberData,omitempty"`
+	PubSubConnID string            `json:"PubSubConnectionHandle,omitempty"`
+}
+
+type lobbyStore struct {
+	mu      sync.RWMutex
+	lobbies map[string]*lobbyRecord // title:lobbyID -> lobby
+	byConn  map[string]string       // connectionString -> title:lobbyID
+	reviews map[string]map[string]any // title:itemID:entityID -> review
+}
+
+func newLobbyStore() *lobbyStore {
+	return &lobbyStore{
+		lobbies: make(map[string]*lobbyRecord),
+		byConn:  make(map[string]string),
+		reviews: make(map[string]map[string]any),
+	}
+}
+
+func (s *server) lobbiesStore() *lobbyStore {
+	s.lobbiesOnce.Do(func() {
+		if s.lobbies == nil {
+			s.lobbies = newLobbyStore()
+		}
+	})
+	return s.lobbies
+}
+
+func (s *server) titlePublicKey() (string, string, error) {
+	s.pubKeyOnce.Do(func() {
+		priv, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			s.pubKeyErr = err
+			return
+		}
+		pubDER, err := x509.MarshalPKIXPublicKey(&priv.PublicKey)
+		if err != nil {
+			s.pubKeyErr = err
+			return
+		}
+		s.pubKeyB64 = base64.StdEncoding.EncodeToString(pubDER)
+		s.pubKeyMod = base64.StdEncoding.EncodeToString(priv.PublicKey.N.Bytes())
+	})
+	return s.pubKeyB64, s.pubKeyMod, s.pubKeyErr
+}
+
+// requireEntity verifies an X-EntityToken header (title_player_account or master_player_account).
+func (s *server) requireEntity(w http.ResponseWriter, r *http.Request, cfg titleConfig) (credential, bool) {
+	tokens := r.Header.Values("X-EntityToken")
+	if len(tokens) != 1 || len(r.Header.Values("X-SecretKey")) != 0 {
+		failure(w, 401, "NotAuthenticated", 1074, "An entity token is required.")
+		return credential{}, false
+	}
+	c, err := s.verify(tokens[0], entityAudience, cfg.Title, s.now().UTC())
+	if err != nil {
+		failure(w, 401, "NotAuthenticated", 1074, "Credential is invalid or expired.")
+		return credential{}, false
+	}
+	return c, true
+}
+
+// --- Minecraft Bedrock PlayFab Client Endpoints ---
+
+func (s *server) loginWithCustomID(w http.ResponseWriter, r *http.Request, cfg titleConfig) {
+	var in struct {
+		TitleID               string      `json:"TitleId"`
+		CustomID              string      `json:"CustomId"`
+		CreateAccount         bool        `json:"CreateAccount"`
+		InfoRequestParameters *infoParams `json:"InfoRequestParameters"`
+	}
+	if !decodeBody(w, r, &in) {
+		return
+	}
+	if in.TitleID != "" && !strings.EqualFold(in.TitleID, cfg.Title) {
+		failure(w, 400, "InvalidTitleId", 1004, "TitleId does not match this host.")
+		return
+	}
+	cid := strings.TrimSpace(in.CustomID)
+	if cid == "" || len(cid) > 128 {
+		failure(w, 400, "InvalidParams", 1000, "CustomId is required.")
+		return
+	}
+	now := s.now().UTC()
+	sum := sha256.Sum256([]byte("custom:" + cfg.Title + ":" + cid))
+	acctID := "custom-" + hex.EncodeToString(sum[:12])
+	if existing, ok := s.state.lookupAccountByPlatform(cfg.Title, platformCustomID, cid); ok {
+		acctID = existing
+	}
+	p, created, err := s.state.login(cfg.Title, acctID, in.CreateAccount, now)
+	if errors.Is(err, errNoAccount) {
+		failure(w, 400, "AccountNotFound", 1001, "No local title player exists; use CreateAccount.")
+		return
+	}
+	if err != nil {
+		unavailable(w)
+		return
+	}
+	_ = s.state.upsertPlatformLink(cfg.Title, acctID, platformCustomID, cid, now)
+	synthID := identity{PID: 1, AccountID: acctID, BaasUserID: "custom:" + hex.EncodeToString(sum[:8]), Nickname: "Player"}
+	ticket, _, err := s.issue(p, synthID, sessionAudience, now)
+	if err != nil {
+		unavailable(w)
+		return
+	}
+	entity, err := s.entityToken(p, synthID, now)
+	if err != nil {
+		unavailable(w)
+		return
+	}
+	lastLogin := p.LastLogin
+	if lastLogin.IsZero() {
+		lastLogin = time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC)
+	}
+	res := loginResult{
+		PlayFabID:       p.PlayFabID,
+		SessionTicket:   ticket,
+		EntityToken:     entity,
+		NewlyCreated:    created,
+		LastLoginTime:   lastLogin,
+		SettingsForUser: map[string]bool{"GatherDeviceInfo": false, "GatherFocusInfo": false, "NeedsAttribution": false},
+	}
+	if in.InfoRequestParameters != nil {
+		res.InfoResultPayload = combinedInfo(*in.InfoRequestParameters, p, synthID, created, now, s.buildLinkedAccounts(cfg.Title, acctID, synthID.Nickname))
+	}
+	success(w, res)
+}
+
+func (s *server) getTitlePublicKey(w http.ResponseWriter, r *http.Request, cfg titleConfig) {
+	var in struct {
+		TitleID string `json:"TitleId"`
+	}
+	if !decodeOptionalBody(w, r, &in) {
+		return
+	}
+	if in.TitleID != "" && !strings.EqualFold(in.TitleID, cfg.Title) {
+		failure(w, 400, "InvalidTitleId", 1004, "TitleId does not match this host.")
+		return
+	}
+	pubB64, _, err := s.titlePublicKey()
+	if err != nil {
+		unavailable(w)
+		return
+	}
+	success(w, map[string]any{
+		"RSAPublicKey": pubB64,
+	})
+}
+
+func (s *server) getUserPublisherData(w http.ResponseWriter, r *http.Request, cfg titleConfig) {
+	c, ok := s.requireSession(w, r, cfg)
+	if !ok {
+		return
+	}
+	var in struct {
+		PlayFabID string   `json:"PlayFabId"`
+		Keys      []string `json:"Keys"`
+	}
+	if !decodeOptionalBody(w, r, &in) {
+		return
+	}
+	targetAccount := c.AccountID
+	publicOnly := false
+	if id := strings.TrimSpace(in.PlayFabID); id != "" && !strings.EqualFold(id, c.Subject) {
+		p, found := s.state.playerByPlayFabID(cfg.Title, id)
+		if !found {
+			failure(w, 400, "AccountNotFound", 1001, "Player not found.")
+			return
+		}
+		targetAccount = p.AccountID
+		publicOnly = true
+	}
+	prefixed := make([]string, 0, len(in.Keys))
+	for _, k := range in.Keys {
+		prefixed = append(prefixed, "pub:"+k)
+	}
+	records, err := s.state.getUserData(cfg.Title, targetAccount, prefixed, publicOnly)
+	if err != nil {
+		unavailable(w)
+		return
+	}
+	out := make(map[string]userDataRecord, len(records))
+	for k, v := range records {
+		if strings.HasPrefix(k, "pub:") {
+			out[strings.TrimPrefix(k, "pub:")] = v
+		}
+	}
+	success(w, map[string]any{
+		"Data":        out,
+		"DataVersion": len(out),
+	})
+}
+
+func (s *server) updateUserPublisherData(w http.ResponseWriter, r *http.Request, cfg titleConfig) {
+	c, ok := s.requireSession(w, r, cfg)
+	if !ok {
+		return
+	}
+	var in struct {
+		Data         map[string]*string `json:"Data"`
+		KeysToRemove []string           `json:"KeysToRemove"`
+		Permission   string             `json:"Permission"`
+	}
+	if !decodeBody(w, r, &in) {
+		return
+	}
+	if len(in.Data) > 64 || len(in.KeysToRemove) > 64 {
+		failure(w, 400, "InvalidParams", 1000, "Too many publisher data keys.")
+		return
+	}
+	prefixedData := make(map[string]*string, len(in.Data))
+	for k, v := range in.Data {
+		prefixedData["pub:"+k] = v
+	}
+	prefixedDel := make([]string, 0, len(in.KeysToRemove))
+	for _, k := range in.KeysToRemove {
+		prefixedDel = append(prefixedDel, "pub:"+k)
+	}
+	if err := s.state.updateUserData(cfg.Title, c.AccountID, prefixedData, prefixedDel, in.Permission, s.now()); err != nil {
+		unavailable(w)
+		return
+	}
+	success(w, map[string]any{"DataVersion": 1})
+}
+
+func (s *server) writePlayerEvent(w http.ResponseWriter, r *http.Request, cfg titleConfig) {
+	if _, ok := s.requireSession(w, r, cfg); !ok {
+		return
+	}
+	var in map[string]any
+	if !decodeOptionalBody(w, r, &in) {
+		return
+	}
+	success(w, map[string]any{"EventId": newRoomID()})
+}
+
+// --- PlayFab Economy / Catalog v2 (backed by OpenPak Rewards when configured) ---
+
+func (s *server) catalogSearch(w http.ResponseWriter, r *http.Request, cfg titleConfig) {
+	c, ok := s.requireEntity(w, r, cfg)
+	if !ok {
+		return
+	}
+	var in struct {
+		Search string `json:"Search"`
+		Filter string `json:"Filter"`
+		Count  int    `json:"Count"`
+	}
+	if !decodeOptionalBody(w, r, &in) {
+		return
+	}
+	items := s.rewardsCatalogV2Items(r.Context(), cfg, c, in.Search)
+	if in.Count > 0 && len(items) > in.Count {
+		items = items[:in.Count]
+	}
+	success(w, map[string]any{
+		"Items":             items,
+		"ContinuationToken": "",
+		"Count":             len(items),
+	})
+}
+
+func (s *server) catalogSearchStores(w http.ResponseWriter, r *http.Request, cfg titleConfig) {
+	if _, ok := s.requireEntity(w, r, cfg); !ok {
+		return
+	}
+	var in map[string]any
+	if !decodeOptionalBody(w, r, &in) {
+		return
+	}
+	success(w, map[string]any{
+		"Stores":            []any{},
+		"ContinuationToken": "",
+	})
+}
+
+func (s *server) catalogGetPublishedItem(w http.ResponseWriter, r *http.Request, cfg titleConfig) {
+	c, ok := s.requireEntity(w, r, cfg)
+	if !ok {
+		return
+	}
+	var in struct {
+		ID string `json:"Id"`
+	}
+	if !decodeBody(w, r, &in) {
+		return
+	}
+	for _, it := range s.rewardsCatalogV2Items(r.Context(), cfg, c, "") {
+		if id, _ := it["Id"].(string); strings.EqualFold(id, strings.TrimSpace(in.ID)) {
+			success(w, map[string]any{"Item": it})
+			return
+		}
+	}
+	failure(w, 404, "ItemNotFound", 1042, "Catalog item not found.")
+}
+
+func (s *server) catalogGetItemReviewSummary(w http.ResponseWriter, r *http.Request, cfg titleConfig) {
+	if _, ok := s.requireEntity(w, r, cfg); !ok {
+		return
+	}
+	var in map[string]any
+	if !decodeOptionalBody(w, r, &in) {
+		return
+	}
+	success(w, map[string]any{
+		"LeastFavorableReview": nil,
+		"MostFavorableReview":  nil,
+		"Rating": map[string]any{
+			"Average":    5.0,
+			"Count1Star": 0, "Count2Star": 0, "Count3Star": 0, "Count4Star": 0, "Count5Star": 0,
+			"TotalCount": 0,
+		},
+		"ReviewsCount": 0,
+	})
+}
+
+func (s *server) catalogGetMyReview(w http.ResponseWriter, r *http.Request, cfg titleConfig) {
+	c, ok := s.requireEntity(w, r, cfg)
+	if !ok {
+		return
+	}
+	var in struct {
+		ID string `json:"Id"`
+	}
+	if !decodeOptionalBody(w, r, &in) {
+		return
+	}
+	ls := s.lobbiesStore()
+	ls.mu.RLock()
+	rev := ls.reviews[cfg.Title+":"+in.ID+":"+c.EntityID]
+	ls.mu.RUnlock()
+	success(w, map[string]any{"Review": rev})
+}
+
+func (s *server) catalogCreateOrUpdateReview(w http.ResponseWriter, r *http.Request, cfg titleConfig) {
+	c, ok := s.requireEntity(w, r, cfg)
+	if !ok {
+		return
+	}
+	var in struct {
+		ID     string         `json:"Id"`
+		Review map[string]any `json:"Review"`
+	}
+	if !decodeBody(w, r, &in) {
+		return
+	}
+	if strings.TrimSpace(in.ID) == "" {
+		failure(w, 400, "InvalidParams", 1000, "Id is required.")
+		return
+	}
+	ls := s.lobbiesStore()
+	ls.mu.Lock()
+	ls.reviews[cfg.Title+":"+in.ID+":"+c.EntityID] = in.Review
+	ls.mu.Unlock()
+	success(w, map[string]any{})
+}
+
+func (s *server) rewardsCatalogV2Items(ctx context.Context, cfg titleConfig, c credential, query string) []map[string]any {
+	rt, ok := s.rewardsFor(cfg)
+	if !ok {
+		return []map[string]any{}
+	}
+	qctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	snap, err := rt.wallet.Offers(qctx, c.BaasUserID)
+	if err != nil || snap.Account == "" || snap.Frozen {
+		return []map[string]any{}
+	}
+	q := strings.ToLower(strings.TrimSpace(query))
+	out := make([]map[string]any, 0, len(snap.Items))
+	for _, it := range snap.Items {
+		if it.GameRef == "" {
+			continue
+		}
+		if q != "" && !strings.Contains(strings.ToLower(it.GameRef), q) && !strings.Contains(strings.ToLower(it.Slot), q) {
+			continue
+		}
+		out = append(out, map[string]any{
+			"Id":          it.GameRef,
+			"Type":        "catalogItem",
+			"ContentType": it.Slot,
+			"Title":       map[string]string{"NEUTRAL": it.GameRef},
+			"PriceOptions": map[string]any{
+				"Prices": []map[string]any{{
+					"Amounts": []map[string]any{{
+						"Id":     rt.currency,
+						"Amount": it.Price,
+					}},
+				}},
+			},
+			"CreationDate": s.now().UTC().Format(time.RFC3339),
+		})
+	}
+	return out
+}
+
+// --- PlayFab Multiplayer Lobby SDK (/Lobby/* and /PubSub/*) ---
+
+func (s *server) lobbyCreate(w http.ResponseWriter, r *http.Request, cfg titleConfig) {
+	c, ok := s.requireEntity(w, r, cfg)
+	if !ok {
+		return
+	}
+	var in struct {
+		AccessPolicy         string            `json:"AccessPolicy"`
+		MaxPlayers           int               `json:"MaxPlayers"`
+		Owner                *entityKey        `json:"Owner"`
+		OwnerMigrationPolicy string            `json:"OwnerMigrationPolicy"`
+		UseConnections       bool              `json:"UseConnections"`
+		LobbyData            map[string]string `json:"LobbyData"`
+		SearchData           map[string]string `json:"SearchData"`
+		Members              []lobbyMember     `json:"Members"`
+	}
+	if !decodeBody(w, r, &in) {
+		return
+	}
+	if in.MaxPlayers <= 0 || in.MaxPlayers > 128 {
+		in.MaxPlayers = 40
+	}
+	if in.AccessPolicy == "" {
+		in.AccessPolicy = "Public"
+	}
+	owner := entityKey{ID: c.EntityID, Type: c.entityType()}
+	if in.Owner != nil && in.Owner.ID != "" {
+		owner = *in.Owner
+	}
+	lobbyID := newRoomID()
+	connStr := base64.StdEncoding.EncodeToString([]byte("openpak:lobby:" + cfg.Title + ":" + lobbyID))
+	members := in.Members
+	if len(members) == 0 {
+		members = []lobbyMember{{MemberEntity: owner}}
+	}
+	rec := &lobbyRecord{
+		LobbyID:              lobbyID,
+		ConnectionString:     connStr,
+		AccessPolicy:         in.AccessPolicy,
+		MaxPlayers:           in.MaxPlayers,
+		MembershipLock:       "Unlocked",
+		Owner:                owner,
+		OwnerMigrationPolicy: in.OwnerMigrationPolicy,
+		UseConnections:       in.UseConnections,
+		LobbyData:            cloneStringMap(in.LobbyData),
+		SearchData:           cloneStringMap(in.SearchData),
+		Members:              members,
+		ChangeNumber:         1,
+		UpdatedAt:            s.now().UTC(),
+	}
+	ls := s.lobbiesStore()
+	ls.mu.Lock()
+	ls.lobbies[cfg.Title+":"+lobbyID] = rec
+	ls.byConn[connStr] = cfg.Title + ":" + lobbyID
+	ls.mu.Unlock()
+	success(w, map[string]any{
+		"LobbyId":          rec.LobbyID,
+		"ConnectionString": rec.ConnectionString,
+	})
+}
+
+func (s *server) lobbyGet(w http.ResponseWriter, r *http.Request, cfg titleConfig) {
+	if _, ok := s.requireEntity(w, r, cfg); !ok {
+		return
+	}
+	var in struct {
+		LobbyID string `json:"LobbyId"`
+	}
+	if !decodeBody(w, r, &in) {
+		return
+	}
+	ls := s.lobbiesStore()
+	ls.mu.RLock()
+	rec := ls.lobbies[cfg.Title+":"+strings.TrimSpace(in.LobbyID)]
+	ls.mu.RUnlock()
+	if rec == nil {
+		failure(w, 404, "LobbyNotFound", 4001, "Lobby not found.")
+		return
+	}
+	success(w, map[string]any{"Lobby": rec})
+}
+
+func (s *server) lobbyFind(w http.ResponseWriter, r *http.Request, cfg titleConfig) {
+	if _, ok := s.requireEntity(w, r, cfg); !ok {
+		return
+	}
+	var in struct {
+		Pagination *struct {
+			PageSizeRequested int `json:"PageSizeRequested"`
+		} `json:"Pagination"`
+	}
+	if !decodeOptionalBody(w, r, &in) {
+		return
+	}
+	ls := s.lobbiesStore()
+	ls.mu.RLock()
+	out := make([]map[string]any, 0)
+	prefix := cfg.Title + ":"
+	for k, rec := range ls.lobbies {
+		if !strings.HasPrefix(k, prefix) || strings.EqualFold(rec.AccessPolicy, "Private") {
+			continue
+		}
+		out = append(out, map[string]any{
+			"LobbyId":          rec.LobbyID,
+			"ConnectionString": rec.ConnectionString,
+			"CurrentPlayers":   len(rec.Members),
+			"MaxPlayers":       rec.MaxPlayers,
+			"MembershipLock":   rec.MembershipLock,
+			"Owner":            rec.Owner,
+			"SearchData":       rec.SearchData,
+		})
+	}
+	ls.mu.RUnlock()
+	success(w, map[string]any{
+		"Lobbies":    out,
+		"Pagination": map[string]any{"TotalMatchedLobbyCount": len(out)},
+	})
+}
+
+func (s *server) lobbyJoin(w http.ResponseWriter, r *http.Request, cfg titleConfig) {
+	c, ok := s.requireEntity(w, r, cfg)
+	if !ok {
+		return
+	}
+	var in struct {
+		LobbyID          string            `json:"LobbyId"`
+		ConnectionString string            `json:"ConnectionString"`
+		MemberEntity     *entityKey        `json:"MemberEntity"`
+		MemberData       map[string]string `json:"MemberData"`
+	}
+	if !decodeBody(w, r, &in) {
+		return
+	}
+	ls := s.lobbiesStore()
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	key := cfg.Title + ":" + strings.TrimSpace(in.LobbyID)
+	if in.LobbyID == "" && in.ConnectionString != "" {
+		key = ls.byConn[in.ConnectionString]
+	}
+	rec := ls.lobbies[key]
+	if rec == nil {
+		failure(w, 404, "LobbyNotFound", 4001, "Lobby not found.")
+		return
+	}
+	me := entityKey{ID: c.EntityID, Type: c.entityType()}
+	if in.MemberEntity != nil && in.MemberEntity.ID != "" {
+		me = *in.MemberEntity
+	}
+	found := false
+	for i := range rec.Members {
+		if strings.EqualFold(rec.Members[i].MemberEntity.ID, me.ID) {
+			rec.Members[i].MemberData = mergeStringMap(rec.Members[i].MemberData, in.MemberData)
+			found = true
+			break
+		}
+	}
+	if !found {
+		if len(rec.Members) >= rec.MaxPlayers {
+			failure(w, 400, "LobbyFull", 4002, "Lobby is full.")
+			return
+		}
+		rec.Members = append(rec.Members, lobbyMember{MemberEntity: me, MemberData: cloneStringMap(in.MemberData)})
+	}
+	rec.ChangeNumber++
+	rec.UpdatedAt = s.now().UTC()
+	success(w, map[string]any{"LobbyId": rec.LobbyID})
+}
+
+func (s *server) lobbyUpdate(w http.ResponseWriter, r *http.Request, cfg titleConfig) {
+	c, ok := s.requireEntity(w, r, cfg)
+	if !ok {
+		return
+	}
+	var in struct {
+		LobbyID        string             `json:"LobbyId"`
+		AccessPolicy   string             `json:"AccessPolicy"`
+		MaxPlayers     int                `json:"MaxPlayers"`
+		MembershipLock string             `json:"MembershipLock"`
+		LobbyData      map[string]*string `json:"LobbyData"`
+		SearchData     map[string]*string `json:"SearchData"`
+		MemberEntity   *entityKey         `json:"MemberEntity"`
+		MemberData     map[string]*string `json:"MemberData"`
+	}
+	if !decodeBody(w, r, &in) {
+		return
+	}
+	ls := s.lobbiesStore()
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	rec := ls.lobbies[cfg.Title+":"+strings.TrimSpace(in.LobbyID)]
+	if rec == nil {
+		failure(w, 404, "LobbyNotFound", 4001, "Lobby not found.")
+		return
+	}
+	if in.AccessPolicy != "" {
+		rec.AccessPolicy = in.AccessPolicy
+	}
+	if in.MaxPlayers > 0 && in.MaxPlayers <= 128 {
+		rec.MaxPlayers = in.MaxPlayers
+	}
+	if in.MembershipLock != "" {
+		rec.MembershipLock = in.MembershipLock
+	}
+	applyPatchMap(rec.LobbyData, in.LobbyData)
+	applyPatchMap(rec.SearchData, in.SearchData)
+	if len(in.MemberData) > 0 {
+		targetID := c.EntityID
+		if in.MemberEntity != nil && in.MemberEntity.ID != "" {
+			targetID = in.MemberEntity.ID
+		}
+		for i := range rec.Members {
+			if strings.EqualFold(rec.Members[i].MemberEntity.ID, targetID) {
+				if rec.Members[i].MemberData == nil {
+					rec.Members[i].MemberData = map[string]string{}
+				}
+				applyPatchMap(rec.Members[i].MemberData, in.MemberData)
+				break
+			}
+		}
+	}
+	rec.ChangeNumber++
+	rec.UpdatedAt = s.now().UTC()
+	success(w, map[string]any{})
+}
+
+func (s *server) lobbyLeaveOrRemove(w http.ResponseWriter, r *http.Request, cfg titleConfig) {
+	c, ok := s.requireEntity(w, r, cfg)
+	if !ok {
+		return
+	}
+	var in struct {
+		LobbyID      string     `json:"LobbyId"`
+		MemberEntity *entityKey `json:"MemberEntity"`
+	}
+	if !decodeBody(w, r, &in) {
+		return
+	}
+	targetID := c.EntityID
+	if in.MemberEntity != nil && in.MemberEntity.ID != "" {
+		targetID = in.MemberEntity.ID
+	}
+	ls := s.lobbiesStore()
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	key := cfg.Title + ":" + strings.TrimSpace(in.LobbyID)
+	rec := ls.lobbies[key]
+	if rec == nil {
+		success(w, map[string]any{})
+		return
+	}
+	kept := rec.Members[:0]
+	for _, m := range rec.Members {
+		if !strings.EqualFold(m.MemberEntity.ID, targetID) {
+			kept = append(kept, m)
+		}
+	}
+	rec.Members = kept
+	if len(rec.Members) == 0 {
+		delete(ls.byConn, rec.ConnectionString)
+		delete(ls.lobbies, key)
+	} else {
+		if strings.EqualFold(rec.Owner.ID, targetID) {
+			rec.Owner = rec.Members[0].MemberEntity
+		}
+		rec.ChangeNumber++
+	}
+	success(w, map[string]any{})
+}
+
+func (s *server) lobbyDelete(w http.ResponseWriter, r *http.Request, cfg titleConfig) {
+	if _, ok := s.requireEntity(w, r, cfg); !ok {
+		return
+	}
+	var in struct {
+		LobbyID string `json:"LobbyId"`
+	}
+	if !decodeBody(w, r, &in) {
+		return
+	}
+	ls := s.lobbiesStore()
+	ls.mu.Lock()
+	key := cfg.Title + ":" + strings.TrimSpace(in.LobbyID)
+	if rec := ls.lobbies[key]; rec != nil {
+		delete(ls.byConn, rec.ConnectionString)
+		delete(ls.lobbies, key)
+	}
+	ls.mu.Unlock()
+	success(w, map[string]any{})
+}
+
+func (s *server) lobbyNoopOK(w http.ResponseWriter, r *http.Request, cfg titleConfig) {
+	if _, ok := s.requireEntity(w, r, cfg); !ok {
+		return
+	}
+	var in map[string]any
+	if !decodeOptionalBody(w, r, &in) {
+		return
+	}
+	success(w, map[string]any{"LobbyChangeNumber": 1})
+}
+
+// --- Internal Entity Token Verification (for downstream services like openpak/minecraft-bedrock) ---
+
+func (s *server) internalVerifyEntityHandler(internalKey string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if internalKey == "" {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "internal verification disabled"})
+			return
+		}
+		got := r.Header.Get("X-Internal-Key")
+		if len(got) != len(internalKey) || subtle.ConstantTimeCompare([]byte(got), []byte(internalKey)) != 1 {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+			return
+		}
+		var in struct {
+			EntityToken string `json:"entity_token"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(&in); err != nil || strings.TrimSpace(in.EntityToken) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "entity_token is required"})
+			return
+		}
+		c, err := s.verifyAnyEntity(strings.TrimSpace(in.EntityToken), s.now().UTC())
+		if err != nil {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid entity token"})
+			return
+		}
+		xuid := ""
+		if links, err := s.state.listPlatformLinks(c.TitleID, c.AccountID); err == nil {
+			for _, l := range links {
+				if l.Platform == platformXboxLive {
+					xuid = l.PlatformUserID
+					break
+				}
+			}
+		}
+		displayName := s.roomStore().getDisplayName(c.TitleID, c.Subject)
+		if displayName == "" {
+			displayName = c.Subject
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"account_id":   c.AccountID,
+			"playfab_id":   c.Subject,
+			"entity_id":    c.EntityID,
+			"entity_type":  c.entityType(),
+			"title_id":     c.TitleID,
+			"baas_user_id": c.BaasUserID,
+			"pid":          strconv.FormatUint(c.PID, 10),
+			"xuid":         xuid,
+			"display_name": displayName,
+		})
+	}
+}
+
+func cloneStringMap(in map[string]string) map[string]string {
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+func mergeStringMap(dst, src map[string]string) map[string]string {
+	if dst == nil {
+		dst = make(map[string]string, len(src))
+	}
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
+}
+
+func applyPatchMap(dst map[string]string, patch map[string]*string) {
+	if dst == nil {
+		return
+	}
+	for k, v := range patch {
+		if v == nil {
+			delete(dst, k)
+		} else {
+			dst[k] = *v
+		}
+	}
+}
+
+func pID(s *server, title, accountID string, master bool) string {
+	p, ok := s.state.player(title, accountID)
+	if !ok {
+		return ""
+	}
+	if master {
+		return p.PlayFabID
+	}
+	return p.EntityID
+}
+
+func (s *server) entityTokenFor(p titlePlayer, id identity, entityType string, now time.Time) (entityResult, error) {
+	eid := p.EntityID
+	if entityType == "master_player_account" {
+		eid = p.PlayFabID
+	} else {
+		entityType = "title_player_account"
+	}
+	token, expiry, err := s.issueWithEntity(p, id, entityAudience, eid, entityType, now)
+	if err != nil {
+		return entityResult{}, fmt.Errorf("issue entity token: %w", err)
+	}
+	return entityResult{Entity: entityKey{ID: eid, Type: entityType}, EntityToken: token, TokenExpiration: expiry}, nil
+}

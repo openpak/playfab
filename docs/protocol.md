@@ -76,10 +76,15 @@ negotiates Cofa 3.10 for Core Keeper (`94845`) and tracks active sessions under
 
 ## Titles
 
-Minecraft Bedrock uses PlayFab `20CA2` and Switch application `0100D71004694000`.
-The Nintendo service-account login and entity exchange use separate title players and tickets.
-The Switch client's choice of login operation still needs confirmation. No Xbox authentication,
-Realms, Marketplace, or featured server discovery is provided by this route.
+Minecraft Bedrock uses PlayFab `20CA2` (`20ca2.playfabapi.com` and custom host
+`b980a380.minecraft.playfabapi.com`) and Switch application `0100D71004694000`.
+It supports Nintendo service-account, Xbox Live, and CustomID login, both
+`title_player_account` and `master_player_account` entity tokens, `GetTitlePublicKey`,
+`GetUserPublisherData`/`UpdateUserPublisherData`, `WritePlayerEvent`, PlayFab
+Economy/Catalog v2 (`/Catalog/*` backed by OpenPak Rewards when configured), PlayFab
+Multiplayer Lobby SDK (`/Lobby/*`, `/PubSub/ExtendConnectionLifetime`), and internal
+token verification (`POST /internal/v1/entity/verify` on `:22651`) consumed by
+`openpak/minecraft-bedrock`.
 
 Grounded on Switch uses PlayFab `DB8C6` and Switch application `01006F301AE9C000`.
 Both Switch-only (Crossplay OFF) and Cross-Platform Play (Crossplay ON) use
