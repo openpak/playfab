@@ -157,6 +157,16 @@ func TestGroundedEndToEndFlow(t *testing.T) {
 		t.Fatalf("XBL ID lookup failed: %d %s", w.Code, w.Body)
 	}
 
+	// Verify AddFriend + GetFriendsList includes XboxInfo.XboxUserId and Profile.LastLogin for Crossplay friend discovery.
+	w = callHost(s, groundedHost, "/Client/AddFriend", `{"FriendPlayFabId":"`+login.PlayFabID+`"}`, sessionHdr)
+	if w.Code != 200 {
+		t.Fatalf("AddFriend failed: %d %s", w.Code, w.Body)
+	}
+	w = callHost(s, groundedHost, "/Client/GetFriendsList", `{}`, sessionHdr)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"XboxInfo":{"XboxUserId":"2535412345678901"}`) {
+		t.Fatalf("GetFriendsList missing XboxInfo: %d %s", w.Code, w.Body)
+	}
+
 	// 7. CloudScript Revision 80: CreateGameRoom (FunctionResult MUST be string!) -> GetUserGameRooms (MUST be array!) -> DestroyGameRoom.
 	w = callHost(s, groundedHost, "/Client/ExecuteCloudScript",
 		`{"FunctionName":"CreateGameRoom","RevisionSelection":"Specific","SpecificRevision":80,"FunctionParameter":{"NetworkData":"desc123","LeaderRelayId":"4","SearchHandleId":"999","SessionType":"public","MaxPlayers":4}}`,

@@ -686,6 +686,22 @@ func (s *server) getFriendsList(w http.ResponseWriter, r *http.Request, cfg titl
 		if name == "" {
 			name = p.PlayFabID
 		}
+		links, _ := s.state.listPlatformLinks(cfg.Title, p.AccountID)
+		linkedAccounts := make([]map[string]any, 0, len(links))
+		var xboxUserID string
+		for _, l := range links {
+			if l.Platform == platformXboxLive && l.PlatformUserID != "" {
+				xboxUserID = l.PlatformUserID
+			}
+			if l.Platform == platformNintendoSwitchPID {
+				continue // internal lookup alias, not a PlayFab LoginIdentityProvider
+			}
+			linkedAccounts = append(linkedAccounts, map[string]any{
+				"Platform":       l.Platform,
+				"PlatformUserId": l.PlatformUserID,
+				"Username":       name,
+			})
+		}
 		entry := map[string]any{
 			"FriendPlayFabId":  p.PlayFabID,
 			"TitleDisplayName": name,
@@ -694,8 +710,15 @@ func (s *server) getFriendsList(w http.ResponseWriter, r *http.Request, cfg titl
 				"TitleId":        cfg.Title,
 				"PlayerId":       p.PlayFabID,
 				"DisplayName":    name,
-				"LinkedAccounts": s.buildLinkedAccounts(cfg.Title, p.AccountID, name),
+				"Created":        p.Created,
+				"LastLogin":      p.LastLogin,
+				"LinkedAccounts": linkedAccounts,
 			},
+		}
+		if xboxUserID != "" {
+			entry["XboxInfo"] = map[string]any{
+				"XboxUserId": xboxUserID,
+			}
 		}
 		friends = append(friends, entry)
 	}
