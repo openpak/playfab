@@ -395,8 +395,9 @@ type partyClient struct {
 	recvFrags    map[uint32]*fragState
 	lastRecvTime time.Time
 
-	// Outbound XRNM state (guarded by sendMu).
+	// Outbound XRNM state (guarded by sendMu; wire writes serialized by writeMu).
 	sendMu         sync.Mutex
+	writeMu        sync.Mutex
 	sendNextPktID  uint16
 	outCreateCount uint16
 	outChanSeq     map[uint32]uint16
@@ -466,6 +467,14 @@ func (c *partyClient) run() {
 	}
 }
 
+func (c *partyClient) writeRaw(raw []byte) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	_ = c.conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+	_, err := c.conn.Write(raw)
+	return err
+}
+
 func (c *partyClient) retransmitLoop() {
 	ticker := time.NewTicker(retransmitTick)
 	defer ticker.Stop()
@@ -476,13 +485,23 @@ func (c *partyClient) retransmitLoop() {
 		case <-ticker.C:
 			now := time.Now()
 			c.sendMu.Lock()
-			var resend [][]byte
+			type resendItem struct {
+				pktID uint16
+				raw   []byte
+			}
+			var resend []resendItem
 			nel := c.sendNEL
 			for _, sp := range c.unacked {
 				if !sp.reliable {
 					continue
 				}
-				if now.Sub(sp.sentAt) >= retransmitInterval {
+				interval := retransmitInterval
+				if sp.retries >= 6 {
+					interval = time.Second
+				} else if sp.retries >= 3 {
+					interval = 2 * retransmitInterval
+				}
+				if now.Sub(sp.sentAt) >= interval {
 					// Refresh piggybacked wNEL in bytes 4..5 before retransmission.
 					pkt := append([]byte(nil), sp.raw...)
 					if len(pkt) >= 6 && pkt[2]&0x80 != 0 {
@@ -498,12 +517,19 @@ func (c *partyClient) retransmitLoop() {
 						}
 						log.Printf("[party] dev=%d unacked pkt=%d sendNEL=%d len=%d hdr=%x", c.deviceIndex, sp.pktID, nel, len(sp.raw), hdr)
 					}
-					resend = append(resend, pkt)
+					resend = append(resend, resendItem{pktID: sp.pktID, raw: pkt})
 				}
 			}
 			c.sendMu.Unlock()
-			for _, pkt := range resend {
-				if _, err := c.conn.Write(pkt); err != nil {
+			// Sort oldest pktID first using modular distance.
+			for i := 1; i < len(resend); i++ {
+				for j := i; j > 0 && seqDiff10(resend[j].pktID, resend[j-1].pktID) < 0; j-- {
+					resend[j], resend[j-1] = resend[j-1], resend[j]
+				}
+			}
+			for _, item := range resend {
+				if err := c.writeRaw(item.raw); err != nil {
+					log.Printf("[party] dev=%d retransmit write err=%v", c.deviceIndex, err)
 					c.close()
 					return
 				}
@@ -593,7 +619,7 @@ func (c *partyClient) handleXRNM(body []byte) {
 			nel := c.sendNEL
 			c.sendMu.Unlock()
 			resp := EncodeLinkProbe(false, ns, nel, p.ProbeID)
-			_, _ = c.conn.Write(resp)
+			_ = c.writeRaw(resp)
 		}
 	case pktType&0x80 != 0:
 		if !c.connected {
@@ -612,7 +638,7 @@ func (c *partyClient) handleConnectRequest(body []byte) {
 	if err != nil {
 		log.Printf("[party] invalid DeviceInfoV5 from %s: %v", c.conn.RemoteAddr(), err)
 		deny := EncodeConnectDeny(req.ClientLinkID, 0x807a1008, []byte{0x01, CofaMajorVersion, CofaMinorVersion})
-		_, _ = c.conn.Write(deny)
+		_ = c.writeRaw(deny)
 		return
 	}
 	if c.serverLinkID == 0 {
@@ -642,7 +668,7 @@ func (c *partyClient) handleConnectRequest(body []byte) {
 	}
 	serverTS := uint32(time.Now().UnixMilli())
 	accept := EncodeConnectAccept(req.ClientLinkID, c.serverLinkID, req.ClientTimestamp, serverTS, maxCh, EncodeConnectAcceptedV2())
-	_, _ = c.conn.Write(accept)
+	_ = c.writeRaw(accept)
 }
 
 func (c *partyClient) handleConnectComplete(body []byte) {
@@ -660,7 +686,7 @@ func (c *partyClient) handleConnectComplete(body []byte) {
 	if !ok {
 		netw.mu.Unlock()
 		deny := EncodeConnectDeny(c.clientLinkID, 0x807a1008, []byte{0x03})
-		_, _ = c.conn.Write(deny)
+		_ = c.writeRaw(deny)
 		c.close()
 		return
 	}
@@ -1221,7 +1247,7 @@ func (c *partyClient) sendDack() {
 	c.sendMu.Lock()
 	nel := c.sendNEL
 	c.sendMu.Unlock()
-	_, _ = c.conn.Write(EncodeDack(nel))
+	_ = c.writeRaw(EncodeDack(nel))
 }
 
 func (c *partyClient) sendAdmin(payload []byte) {
@@ -1243,8 +1269,11 @@ func (c *partyClient) sendCreateChannel(chID uint32, channelType uint8, channelD
 		Payload:    EncodeCreateChannelSub(channelType, createCount, channelData),
 	}
 	raw := c.buildOutboundPacketLocked(sub)
+	err := c.writeRaw(raw)
 	c.sendMu.Unlock()
-	_, _ = c.conn.Write(raw)
+	if err != nil {
+		log.Printf("[party] dev=%d createCh write err=%v", c.deviceIndex, err)
+	}
 }
 
 func (c *partyClient) sendTerminateChannel(chID uint32, termData []byte) {
@@ -1261,8 +1290,11 @@ func (c *partyClient) sendTerminateChannel(chID uint32, termData []byte) {
 		Payload:    EncodeTerminateChannelSub(0, termData),
 	}
 	raw := c.buildOutboundPacketLocked(sub)
+	err := c.writeRaw(raw)
 	c.sendMu.Unlock()
-	_, _ = c.conn.Write(raw)
+	if err != nil {
+		log.Printf("[party] dev=%d termCh write err=%v", c.deviceIndex, err)
+	}
 }
 
 func (c *partyClient) sendChannelData(chID uint32, payload []byte, reliable, sequential bool) {
@@ -1289,14 +1321,16 @@ func (c *partyClient) sendChannelData(chID uint32, payload []byte, reliable, seq
 			Payload:    payload,
 		}
 		raw := c.buildOutboundPacketLocked(sub)
+		err := c.writeRaw(raw)
 		c.sendMu.Unlock()
-		_, _ = c.conn.Write(raw)
+		if err != nil {
+			log.Printf("[party] dev=%d data write err=%v", c.deviceIndex, err)
+		}
 		return
 	}
 
 	// Fragment large payload with FRAGMENT_START (0x03) + continuation DATA (0x80)
 	// subs, all reliable + sequential on this channel.
-	var packets [][]byte
 	c.sendMu.Lock()
 	total := uint32(len(payload))
 	firstMax := XRNMMaxPayloadPerSub - 4
@@ -1306,7 +1340,7 @@ func (c *partyClient) sendChannelData(chID uint32, payload []byte, reliable, seq
 
 	c.outChanSeq[chID]++
 	seq := c.outChanSeq[chID]
-	packets = append(packets, c.buildOutboundPacketLocked(XRNMSub{
+	packets := [][]byte{c.buildOutboundPacketLocked(XRNMSub{
 		SubType:    XRNMSubFragmentStart,
 		Reliable:   true,
 		Sequential: true,
@@ -1314,7 +1348,7 @@ func (c *partyClient) sendChannelData(chID uint32, payload []byte, reliable, seq
 		HasSeq:     true,
 		Seq:        seq,
 		Payload:    firstChunk,
-	}))
+	})}
 
 	for off := firstMax; off < len(payload); off += XRNMMaxPayloadPerSub {
 		end := off + XRNMMaxPayloadPerSub
@@ -1333,13 +1367,13 @@ func (c *partyClient) sendChannelData(chID uint32, payload []byte, reliable, seq
 			Payload:    payload[off:end],
 		}))
 	}
-	c.sendMu.Unlock()
-
 	for _, pkt := range packets {
-		if _, err := c.conn.Write(pkt); err != nil {
-			return
+		if err := c.writeRaw(pkt); err != nil {
+			log.Printf("[party] dev=%d frag write err=%v", c.deviceIndex, err)
+			break
 		}
 	}
+	c.sendMu.Unlock()
 }
 
 func (c *partyClient) buildOutboundPacketLocked(sub XRNMSub) []byte {
