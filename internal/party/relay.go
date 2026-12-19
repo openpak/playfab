@@ -27,7 +27,7 @@ const (
 	maxFragmentSize    = 2 * 1024 * 1024 // 2 MiB safety cap for XRNM reassembly
 	retransmitInterval = 200 * time.Millisecond
 	retransmitTick     = 100 * time.Millisecond
-	clientIdleTimeout  = 45 * time.Second
+	clientIdleTimeout  = 180 * time.Second
 	networkIdleTTL     = 10 * time.Minute
 )
 
