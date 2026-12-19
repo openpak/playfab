@@ -41,7 +41,7 @@ func (s *server) requestParty(w http.ResponseWriter, r *http.Request, cfg titleC
 		failure(w, 400, "InvalidParams", 1000, "Invalid SessionCookie.")
 		return
 	}
-	if _, err := s.party.RegisterNetwork(in.PartyID, cookie); err != nil {
+	if _, err := s.party.RegisterNetworkWithTitle(in.PartyID, cfg.Title, cookie); err != nil {
 		failure(w, 400, "InvalidParams", 1000, "Invalid PartyId GUID.")
 		return
 	}

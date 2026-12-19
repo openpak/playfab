@@ -141,22 +141,84 @@ func (r *Relay) Stats() Stats {
 	}
 }
 
+// NetworkSnapshot captures one active Party network and its currently
+// authenticated entity IDs for server-side session accounting.
+type NetworkSnapshot struct {
+	NetworkID string
+	TitleID   string
+	EntityIDs []string
+}
+
 // RegisterNetwork pre-allocates network state from POST /Party/RequestParty.
 func (r *Relay) RegisterNetwork(partyID string, cookie CreationCookie) ([16]byte, error) {
+	return r.RegisterNetworkWithTitle(partyID, "", cookie)
+}
+
+// RegisterNetworkWithTitle pre-allocates network state tagged with its PlayFab TitleId.
+func (r *Relay) RegisterNetworkWithTitle(partyID, titleID string, cookie CreationCookie) ([16]byte, error) {
 	id, err := ParseGUID(partyID)
 	if err != nil {
 		return [16]byte{}, err
 	}
+	titleID = strings.ToUpper(strings.TrimSpace(titleID))
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if existing, ok := r.networks[id]; ok {
 		existing.mu.Lock()
 		existing.lastActivity = time.Now()
+		if existing.titleID == "" && titleID != "" {
+			existing.titleID = titleID
+		}
 		existing.mu.Unlock()
 		return id, nil
 	}
-	r.networks[id] = newPartyNetwork(id, cookie)
+	net := newPartyNetwork(id, cookie)
+	net.titleID = titleID
+	r.networks[id] = net
 	return id, nil
+}
+
+// SnapshotNetworks returns a race-free snapshot of active Party networks and
+// their currently authenticated entity IDs.
+func (r *Relay) SnapshotNetworks() []NetworkSnapshot {
+	if r == nil {
+		return nil
+	}
+	r.mu.RLock()
+	nets := make([]*partyNetwork, 0, len(r.networks))
+	for _, n := range r.networks {
+		nets = append(nets, n)
+	}
+	r.mu.RUnlock()
+
+	out := make([]NetworkSnapshot, 0, len(nets))
+	for _, n := range nets {
+		n.mu.Lock()
+		if len(n.devices) == 0 {
+			n.mu.Unlock()
+			continue
+		}
+		seen := make(map[string]bool, len(n.devices))
+		var ids []string
+		for _, dev := range n.devices {
+			for uid := range dev.authedUsers {
+				if uid != "" && !seen[uid] {
+					seen[uid] = true
+					ids = append(ids, uid)
+				}
+			}
+		}
+		snap := NetworkSnapshot{
+			NetworkID: FormatGUID(n.id),
+			TitleID:   n.titleID,
+			EntityIDs: ids,
+		}
+		n.mu.Unlock()
+		if len(snap.EntityIDs) > 0 {
+			out = append(out, snap)
+		}
+	}
+	return out
 }
 
 // Close shuts down the DTLS listener and disconnects active peers.
@@ -271,6 +333,7 @@ type partyEndpoint struct {
 type partyNetwork struct {
 	mu             sync.Mutex
 	id             [16]byte
+	titleID        string
 	cookie         CreationCookie
 	devices        map[uint16]*partyClient
 	endpoints      map[epKey]*partyEndpoint
@@ -905,16 +968,18 @@ func (c *partyClient) handleAdminMessage(payload []byte) {
 		}
 		c.net.mu.Lock()
 		inviteOK := c.net.checkInvitationLocked(req.InvitationID, req.UserID)
+		if inviteOK {
+			if c.authedUsers[req.UserID] {
+				status = CofaAuthStatusReauthenticated
+			} else {
+				c.authedUsers[req.UserID] = true
+			}
+		}
 		c.net.mu.Unlock()
 		if !inviteOK {
 			log.Printf("[party] invalid invitation %q for user %q", req.InvitationID, req.UserID)
 			c.sendAdmin(EncodeAuthResponse(CofaAuthStatusInvalidInvite, req.UserID))
 			return
-		}
-		if c.authedUsers[req.UserID] {
-			status = CofaAuthStatusReauthenticated
-		} else {
-			c.authedUsers[req.UserID] = true
 		}
 		c.sendAdmin(EncodeAuthResponse(status, req.UserID))
 		if !c.initialSyncSent {
@@ -924,7 +989,9 @@ func (c *partyClient) handleAdminMessage(payload []byte) {
 	case CofaC2RDeauthenticateUser:
 		uid, _, err := DecodePackedString(payload[1:])
 		if err == nil {
+			c.net.mu.Lock()
 			delete(c.authedUsers, uid)
+			c.net.mu.Unlock()
 		}
 
 	case CofaC2RNoMoreTrafficToRemoteEndpoint,

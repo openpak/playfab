@@ -15,6 +15,8 @@ import (
 	"syscall"
 	"time"
 
+	emit "github.com/openpak/rewards-emit"
+
 	"openpak/playfab/internal/httplog"
 	"openpak/playfab/internal/party"
 	"openpak/playfab/internal/routing"
@@ -135,6 +137,12 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	rw := emit.FromEnv("playfab")
+	if rw.Enabled() && s.party != nil {
+		defer rw.Close()
+		s.startPartyRewardsWatcher(ctx, rw)
+		log.Printf("[playfab] Party session rewards watcher enabled")
+	}
 	select {
 	case <-ctx.Done():
 	case err := <-errCh:

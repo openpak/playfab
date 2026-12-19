@@ -268,6 +268,13 @@ func (s *store) playerByPlayFabID(title, playfabID string) (titlePlayer, bool) {
 	return p, err == nil
 }
 
+func (s *store) playerByEntityID(title, entityID string) (titlePlayer, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	p, err := scanPlayer(s.pool.QueryRow(ctx, `SELECT `+playerCols+` FROM playfab_players WHERE title_id=$1 AND upper(entity_id)=upper($2)`, title, entityID))
+	return p, err == nil
+}
+
 type platformLink struct {
 	Platform       string
 	PlatformUserID string
