@@ -20,7 +20,7 @@ credential verification remains in nx-baas.
 | `POST /Client/PurchaseItem` | When enabled for the title, verifies `VirtualCurrency` and server-side offer `Price` and redeems once via a deterministic `trans_id` (already-owned retries return HTTP 200 with `UnitPrice: 0`); otherwise HTTP 503 |
 | `POST /Authentication/GetEntityToken` | Exchanges `X-Authentication` or refreshes `X-EntityToken`, rechecks account locks and linkage, returns the same entity with renewed expiry |
 | `POST /MultiplayerServer/ListPartyQosServers` | When enabled, advertises the service's bound UDP beacon in `UkSouth`; otherwise HTTP 503 |
-| `POST /Party/RequestParty` | When `PLAYFAB_PARTY_ADDR` and `PLAYFAB_PARTY_HOST` are configured, authenticates `X-EntityToken`, decodes `SessionCookie`, registers the network on the embedded DTLS 1.2 / XRNM 1.5 / Cofa 3.9 relay (`internal/party`), and returns the validated `Allocation`; otherwise HTTP 503 |
+| `POST /Party/RequestParty` | When `PLAYFAB_PARTY_ADDR` and `PLAYFAB_PARTY_HOST` are configured, authenticates `X-EntityToken`, decodes `SessionCookie`, registers the network on the embedded DTLS 1.2 / XRNM 1.5 / Cofa 3.9–3.10 relay (`internal/party`), and returns the validated `Allocation`; otherwise HTTP 503 |
 | `POST /Event/WriteEvents` | Authenticates `X-EntityToken` and accepts event batches (`AssignedEventIds: []`) |
 | Other operations | PlayFab `ServiceUnavailable` envelope, HTTP 503 |
 
@@ -70,9 +70,9 @@ Joiners reuse the network's placement (`party.Networks`). The QoS beacon is
 not yet runnable on a node by itself (the binary always serves the API and
 needs `NX_INTERNAL_KEY`), and there is no Party relay to run there yet.
 
-Core Keeper selects `PlayFabPartyNetworking` even with cross-play off, so Party
-allocation and relay transport are required for multiplayer; the service does
-not advertise relay addresses.
+Core Keeper selects `PlayFabPartyNetworking` even with cross-play off; the embedded Party relay
+negotiates Cofa 3.10 for Core Keeper (`94845`) and tracks active sessions under
+`game_sessions.core-keeper` when Rewards reporting is enabled.
 
 ## Titles
 
@@ -96,8 +96,9 @@ DOOM II (application `01008CB01E52E000`) is registered optionally; its tenant st
 until its PlayFab TitleId is captured ([doom-doom2.md](doom-doom2.md)). The
 [Core Keeper flow](core-keeper-flow.md) records the login, allocation, descriptor integrity,
 presence and invitation gates. `internal/party` holds the allocation models, connection
-validation, region placement rule (`placement.go`), and the DTLS 1.2 / XRNM 1.5 / Cofa 3.9
-relay (`relay.go`). Requirements:
+validation, region placement rule (`placement.go`), and the DTLS 1.2 / XRNM 1.5 / Cofa 3.9–3.10
+relay (`relay.go`) with exact `TERMINATE_CHANNEL` `wTargetRelUnseqCount` tracking, prompt XRNM
+ACK pacing (`ackType` 2/3), and reuse-averse `deviceIndex` and endpoint allocation. Requirements:
 [Core Keeper requirements](../../npln/titles/core-keeper/docs/playfab-requirements.md).
 
 ## Contract sources

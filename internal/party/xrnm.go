@@ -455,8 +455,12 @@ func EncodeCreateChannelSub(channelType uint8, createCount uint16, channelData [
 }
 
 // TerminateChannelSub is the parsed body of XRNM TERMINATE_CHANNEL (subType 0x02).
+// RelUnseqCount is the exact number of reliable-unsequential sub-messages sent
+// on the channel (including its initial CREATE_CHANNEL sub); Party.nro's
+// IsPrematureTerminate stalls channel termination forever if this mismatches
+// m_wCurrentRelUnseqCount.
 type TerminateChannelSub struct {
-	Flags         uint16
+	RelUnseqCount uint16
 	TerminateData []byte
 }
 
@@ -466,7 +470,7 @@ func ParseTerminateChannelSub(p []byte) (TerminateChannelSub, error) {
 	if len(p) < 6 {
 		return t, errors.New("TERMINATE_CHANNEL payload too short")
 	}
-	t.Flags = binary.BigEndian.Uint16(p[0:2])
+	t.RelUnseqCount = binary.BigEndian.Uint16(p[0:2])
 	dataLen := int(binary.BigEndian.Uint32(p[2:6]))
 	if 6+dataLen > len(p) {
 		return t, errors.New("TERMINATE_CHANNEL data truncated")
@@ -476,9 +480,9 @@ func ParseTerminateChannelSub(p []byte) (TerminateChannelSub, error) {
 }
 
 // EncodeTerminateChannelSub builds the body of XRNM TERMINATE_CHANNEL (subType 0x02).
-func EncodeTerminateChannelSub(flags uint16, terminateData []byte) []byte {
+func EncodeTerminateChannelSub(relUnseqCount uint16, terminateData []byte) []byte {
 	out := make([]byte, 6+len(terminateData))
-	binary.BigEndian.PutUint16(out[0:2], flags)
+	binary.BigEndian.PutUint16(out[0:2], relUnseqCount)
 	binary.BigEndian.PutUint32(out[2:6], uint32(len(terminateData)))
 	copy(out[6:], terminateData)
 	return out

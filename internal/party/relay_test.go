@@ -526,11 +526,22 @@ func TestRelayEndToEndTwoClients(t *testing.T) {
 		t.Fatalf("c2 expected RemoteInvitationCreated(%d), got %x", modelID, s.Payload)
 	}
 
-	// Client 2 disconnects -> Client 1 receives TERMINATE_CHANNEL + RemoteDeviceLeft(2).
+	// Client 2 disconnects -> Client 1 receives TERMINATE_CHANNEL (with exact
+	// RelUnseqCount matching CREATE_CHANNEL + reliable-unsequential subs) + RemoteDeviceLeft(2).
 	c2.close()
 	s = c1.nextSub(3 * time.Second)
 	if s.SubType != XRNMSubTerminateChannel || s.ChannelID != c2OnC1Ch {
 		t.Fatalf("c1 expected TERMINATE_CHANNEL on ch=%d, got sub=0x%02x ch=%d", c2OnC1Ch, s.SubType, s.ChannelID)
+	}
+	term, err := ParseTerminateChannelSub(s.Payload)
+	if err != nil {
+		t.Fatalf("ParseTerminateChannelSub: %v", err)
+	}
+	if term.RelUnseqCount != 1 {
+		t.Fatalf("expected RelUnseqCount=1 (CREATE_CHANNEL), got %d", term.RelUnseqCount)
+	}
+	if !bytes.Equal(term.TerminateData, []byte{0x01, 0x03}) {
+		t.Fatalf("expected terminate reason [01 03], got %x", term.TerminateData)
 	}
 	s = c1.nextSub(3 * time.Second)
 	if s.Payload[0] != CofaR2CRemoteDeviceLeft || binary.LittleEndian.Uint16(s.Payload[1:3]) != 2 {
@@ -539,6 +550,164 @@ func TestRelayEndToEndTwoClients(t *testing.T) {
 
 	if relay.Stats().PacketsRelayed < 3 {
 		t.Fatalf("expected >= 3 relayed packets, got %d", relay.Stats().PacketsRelayed)
+	}
+}
+
+func TestRelayRejoinAndRelUnseqTerminateCount(t *testing.T) {
+	relay, err := NewRelay(Config{
+		ListenAddr: "127.0.0.1:0",
+		PublicHost: "127.0.0.1",
+	})
+	if err != nil {
+		t.Fatalf("NewRelay: %v", err)
+	}
+	defer relay.Close()
+
+	cookie := CreationCookie{
+		Version:                      4,
+		MaxUsers:                     4,
+		MaxDevices:                   4,
+		MaxUsersPerDevice:            1,
+		MaxDevicesPerUser:            1,
+		MaxPublicEndpointsPerDevice:  2,
+		MaxPrivateEndpointsPerDevice: 0,
+		InitialInvitation:            InvitationConfig{Identifier: "inv-ck", Revocability: 1},
+	}
+	netID, err := relay.RegisterNetwork("f50c79ed-8f63-bb42-9070-6fd153fb1f2d", cookie)
+	if err != nil {
+		t.Fatalf("RegisterNetwork: %v", err)
+	}
+
+	// Host joins as device 1 and creates endpoint 2 (stride 2 * dev 1 + 0).
+	c1 := dialTestClient(t, relay.Stats().ListenAddr, relay.Thumbprint())
+	defer c1.close()
+	var dev1 [16]byte
+	dev1[0] = 0x01
+	c1.handshake(netID, dev1, 0x11111111)
+	c1.sendSub(XRNMSub{SubType: XRNMSubData, Reliable: true, Sequential: true, ChannelID: XRNMChanAdmin, Payload: EncodeAuthRequest("HOST", "inv-ck", "tok")})
+	_ = c1.nextSub(3 * time.Second) // AuthResponse
+	netInfo1 := c1.nextSub(3 * time.Second)
+	if binary.LittleEndian.Uint16(netInfo1.Payload[16:18]) != 1 {
+		t.Fatalf("host expected devIdx=1, got %d", binary.LittleEndian.Uint16(netInfo1.Payload[16:18]))
+	}
+	_ = c1.nextSub(3 * time.Second) // RemoteInvitationCreated
+	c1.sendSub(XRNMSub{
+		SubType:    XRNMSubCreateChannel,
+		Reliable:   true,
+		Sequential: false,
+		ChannelID:  3,
+		Payload:    EncodeCreateChannelSub(0, 0, EncodeClientCreateEndpointV2(EndpointDomainPublic, "HOST", nil)),
+	})
+
+	// Joiner connects first time -> device 2, creates endpoint 4, sends 2 reliable-unsequential messages.
+	c2 := dialTestClient(t, relay.Stats().ListenAddr, relay.Thumbprint())
+	var dev2 [16]byte
+	dev2[0] = 0x02
+	c2.handshake(netID, dev2, 0x22222222)
+	c2.sendSub(XRNMSub{SubType: XRNMSubData, Reliable: true, Sequential: true, ChannelID: XRNMChanAdmin, Payload: EncodeAuthRequest("JOIN", "inv-ck", "tok")})
+	_ = c2.nextSub(3 * time.Second) // AuthResponse
+	netInfo2 := c2.nextSub(3 * time.Second)
+	if got := binary.LittleEndian.Uint16(netInfo2.Payload[16:18]); got != 2 {
+		t.Fatalf("joiner first join expected devIdx=2, got %d", got)
+	}
+	_ = c2.nextSub(3 * time.Second) // RemoteInvitationCreated
+	_ = c2.nextSub(3 * time.Second) // RemoteDeviceJoined(1)
+	_ = c2.nextSub(3 * time.Second) // CREATE_CHANNEL for host ep=2
+
+	// Host receives RemoteDeviceJoined(2).
+	s := c1.nextSub(3 * time.Second)
+	if s.Payload[0] != CofaR2CRemoteDeviceJoinedV1 || binary.LittleEndian.Uint16(s.Payload[1:3]) != 2 {
+		t.Fatalf("host expected RemoteDeviceJoined(2), got %x", s.Payload)
+	}
+
+	c2.sendSub(XRNMSub{
+		SubType:    XRNMSubCreateChannel,
+		Reliable:   true,
+		Sequential: false,
+		ChannelID:  3,
+		Payload:    EncodeCreateChannelSub(0, 0, EncodeClientCreateEndpointV2(EndpointDomainPublic, "JOIN", nil)),
+	})
+	s = c1.nextSub(3 * time.Second)
+	if s.SubType != XRNMSubCreateChannel {
+		t.Fatalf("host expected CREATE_CHANNEL for joiner ep, got 0x%02x", s.SubType)
+	}
+	joinChOnHost := s.ChannelID
+
+	// Send 2 reliable-unsequential messages from joiner -> host.
+	for i := 0; i < 2; i++ {
+		c2.sendSub(XRNMSub{
+			SubType:    XRNMSubData,
+			Reliable:   true,
+			Sequential: false,
+			ChannelID:  3,
+			Payload:    EncodeDataFromEndpointV1(false, []uint16{2}, []byte{0xAA, byte(i)}),
+		})
+		s = c1.nextSub(3 * time.Second)
+		if s.SubType != XRNMSubData || !s.Reliable || s.Sequential {
+			t.Fatalf("host expected reliable-unsequential DATA, got %+v", s)
+		}
+	}
+
+	// Joiner disconnects -> host must get TERMINATE_CHANNEL with RelUnseqCount = 1 (CREATE) + 2 (DATA) = 3.
+	c2.close()
+	s = c1.nextSub(3 * time.Second)
+	if s.SubType != XRNMSubTerminateChannel || s.ChannelID != joinChOnHost {
+		t.Fatalf("host expected TERMINATE_CHANNEL ch=%d, got sub=0x%02x ch=%d", joinChOnHost, s.SubType, s.ChannelID)
+	}
+	term, err := ParseTerminateChannelSub(s.Payload)
+	if err != nil {
+		t.Fatalf("ParseTerminateChannelSub: %v", err)
+	}
+	if term.RelUnseqCount != 3 {
+		t.Fatalf("expected RelUnseqCount=3 (1 CREATE + 2 rel-unseq DATA), got %d", term.RelUnseqCount)
+	}
+	s = c1.nextSub(3 * time.Second)
+	if s.Payload[0] != CofaR2CRemoteDeviceLeft || binary.LittleEndian.Uint16(s.Payload[1:3]) != 2 {
+		t.Fatalf("host expected RemoteDeviceLeft(2), got %x", s.Payload)
+	}
+
+	// Joiner reconnects immediately -> reuse-averse allocator must assign device 3 (not 2!).
+	c2Rejoin := dialTestClient(t, relay.Stats().ListenAddr, relay.Thumbprint())
+	defer c2Rejoin.close()
+	c2Rejoin.handshake(netID, dev2, 0x33333333)
+	c2Rejoin.sendSub(XRNMSub{SubType: XRNMSubData, Reliable: true, Sequential: true, ChannelID: XRNMChanAdmin, Payload: EncodeAuthRequest("JOIN", "inv-ck", "tok")})
+	_ = c2Rejoin.nextSub(3 * time.Second) // AuthResponse
+	netInfo3 := c2Rejoin.nextSub(3 * time.Second)
+	if got := binary.LittleEndian.Uint16(netInfo3.Payload[16:18]); got != 3 {
+		t.Fatalf("joiner rejoin expected reuse-averse devIdx=3, got %d", got)
+	}
+	_ = c2Rejoin.nextSub(3 * time.Second) // RemoteInvitationCreated
+	_ = c2Rejoin.nextSub(3 * time.Second) // RemoteDeviceJoined(1)
+	_ = c2Rejoin.nextSub(3 * time.Second) // CREATE_CHANNEL for host ep=2
+
+	// Host receives RemoteDeviceJoined(3), not 2.
+	s = c1.nextSub(3 * time.Second)
+	if s.Payload[0] != CofaR2CRemoteDeviceJoinedV1 || binary.LittleEndian.Uint16(s.Payload[1:3]) != 3 {
+		t.Fatalf("host expected RemoteDeviceJoined(3), got %x", s.Payload)
+	}
+
+	// Rejoined client creates endpoint 6 (3*2+0) and exchanges data cleanly with host.
+	c2Rejoin.sendSub(XRNMSub{
+		SubType:    XRNMSubCreateChannel,
+		Reliable:   true,
+		Sequential: false,
+		ChannelID:  3,
+		Payload:    EncodeCreateChannelSub(0, 0, EncodeClientCreateEndpointV2(EndpointDomainPublic, "JOIN", nil)),
+	})
+	s = c1.nextSub(3 * time.Second)
+	if s.SubType != XRNMSubCreateChannel {
+		t.Fatalf("host expected CREATE_CHANNEL on rejoin, got 0x%02x", s.SubType)
+	}
+	c2Rejoin.sendSub(XRNMSub{
+		SubType:    XRNMSubData,
+		Reliable:   true,
+		Sequential: true,
+		ChannelID:  3,
+		Payload:    EncodeDataFromEndpointV1(false, []uint16{2}, []byte("rejoined-ok")),
+	})
+	s = c1.nextSub(3 * time.Second)
+	if s.SubType != XRNMSubData || !bytes.Equal(s.Payload, EncodeDataFromEndpointV1(false, []uint16{2}, []byte("rejoined-ok"))) {
+		t.Fatalf("host expected rejoined-ok payload, got %+v", s)
 	}
 }
 

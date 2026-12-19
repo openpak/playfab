@@ -331,15 +331,16 @@ type partyEndpoint struct {
 }
 
 type partyNetwork struct {
-	mu             sync.Mutex
-	id             [16]byte
-	titleID        string
-	cookie         CreationCookie
-	devices        map[uint16]*partyClient
-	endpoints      map[epKey]*partyEndpoint
-	invitations    map[uint32]InvitationConfig
-	nextInvModelID uint32
-	lastActivity   time.Time
+	mu              sync.Mutex
+	id              [16]byte
+	titleID         string
+	cookie          CreationCookie
+	devices         map[uint16]*partyClient
+	nextDeviceIndex uint16
+	endpoints       map[epKey]*partyEndpoint
+	invitations     map[uint32]InvitationConfig
+	nextInvModelID  uint32
+	lastActivity    time.Time
 }
 
 func newPartyNetwork(id [16]byte, cookie CreationCookie) *partyNetwork {
@@ -351,13 +352,14 @@ func newPartyNetwork(id [16]byte, cookie CreationCookie) *partyNetwork {
 		invs[1] = cookie.InitialInvitation
 	}
 	return &partyNetwork{
-		id:             id,
-		cookie:         cookie,
-		devices:        make(map[uint16]*partyClient),
-		endpoints:      make(map[epKey]*partyEndpoint),
-		invitations:    invs,
-		nextInvModelID: 2,
-		lastActivity:   time.Now(),
+		id:              id,
+		cookie:          cookie,
+		devices:         make(map[uint16]*partyClient),
+		nextDeviceIndex: 1,
+		endpoints:       make(map[epKey]*partyEndpoint),
+		invitations:     invs,
+		nextInvModelID:  2,
+		lastActivity:    time.Now(),
 	}
 }
 
@@ -374,13 +376,22 @@ func (n *partyNetwork) closeAll() {
 	}
 }
 
+// allocDeviceIndexLocked assigns a reuse-averse 1-based device index in
+// 1..MaxDevices so a quickly reconnecting client does not collide with an
+// asynchronously finishing RemoteDeviceTable teardown (0x101E) on peers.
 func (n *partyNetwork) allocDeviceIndexLocked() (uint16, bool) {
 	maxDev := n.cookie.MaxDevices
 	if maxDev == 0 {
 		maxDev = 32
 	}
-	for idx := uint16(1); idx <= maxDev; idx++ {
+	start := n.nextDeviceIndex
+	if start == 0 || start > maxDev {
+		start = 1
+	}
+	for i := uint16(0); i < maxDev; i++ {
+		idx := ((start - 1 + i) % maxDev) + 1
 		if _, used := n.devices[idx]; !used {
+			n.nextDeviceIndex = (idx % maxDev) + 1
 			return idx, true
 		}
 	}
@@ -459,14 +470,15 @@ type partyClient struct {
 	lastRecvTime time.Time
 
 	// Outbound XRNM state (guarded by sendMu; wire writes serialized by writeMu).
-	sendMu         sync.Mutex
-	writeMu        sync.Mutex
-	sendNextPktID  uint16
-	outCreateCount uint16
-	outChanSeq     map[uint32]uint16
-	outChanUnenc   map[uint32]bool
-	unacked        map[uint16]*sentPkt
-	sendNEL        uint16
+	sendMu          sync.Mutex
+	writeMu         sync.Mutex
+	sendNextPktID   uint16
+	outCreateCount  uint16
+	outChanSeq      map[uint32]uint16
+	outChanRelUnseq map[uint32]uint16
+	outChanUnenc    map[uint32]bool
+	unacked         map[uint16]*sentPkt
+	sendNEL         uint16
 
 	closed    chan struct{}
 	closeOnce sync.Once
@@ -482,6 +494,7 @@ func newPartyClient(relay *Relay, conn net.Conn) *partyClient {
 		nextOutChID:     3, // 1 = Admin, 2 = Invitation
 		recvFrags:       make(map[uint32]*fragState),
 		outChanSeq:      make(map[uint32]uint16),
+		outChanRelUnseq: make(map[uint32]uint16),
 		outChanUnenc:    make(map[uint32]bool),
 		unacked:         make(map[uint16]*sentPkt),
 		lastRecvTime:    time.Now(),
@@ -565,9 +578,11 @@ func (c *partyClient) retransmitLoop() {
 					interval = 2 * retransmitInterval
 				}
 				if now.Sub(sp.sentAt) >= interval {
-					// Refresh piggybacked wNEL in bytes 4..5 before retransmission.
+					// Refresh piggybacked wNEL in bytes 4..5 and request an
+					// immediate DACK (ackType=3) before retransmission.
 					pkt := append([]byte(nil), sp.raw...)
 					if len(pkt) >= 6 && pkt[2]&0x80 != 0 {
+						pkt[2] |= 0x60
 						pkt[4] = byte((nel >> 8) & 0x03)
 						pkt[5] = byte(nel & 0xFF)
 					}
@@ -1328,6 +1343,9 @@ func (c *partyClient) sendCreateChannel(chID uint32, channelType uint8, channelD
 	if channelType != 0 {
 		c.outChanUnenc[chID] = true
 	}
+	// Party.nro increments CXrnmRecvChannel.m_wCurrentRelUnseqCount for every
+	// reliable-unsequential sub delivered on the channel, including CREATE_CHANNEL.
+	c.outChanRelUnseq[chID]++
 	sub := XRNMSub{
 		SubType:    XRNMSubCreateChannel,
 		Reliable:   true,
@@ -1347,6 +1365,7 @@ func (c *partyClient) sendTerminateChannel(chID uint32, termData []byte) {
 	c.sendMu.Lock()
 	c.outChanSeq[chID]++
 	seq := c.outChanSeq[chID]
+	relUnseq := c.outChanRelUnseq[chID]
 	sub := XRNMSub{
 		SubType:    XRNMSubTerminateChannel,
 		Reliable:   true,
@@ -1354,9 +1373,12 @@ func (c *partyClient) sendTerminateChannel(chID uint32, termData []byte) {
 		ChannelID:  chID,
 		HasSeq:     true,
 		Seq:        seq,
-		Payload:    EncodeTerminateChannelSub(0, termData),
+		Payload:    EncodeTerminateChannelSub(relUnseq, termData),
 	}
 	raw := c.buildOutboundPacketLocked(sub)
+	delete(c.outChanRelUnseq, chID)
+	delete(c.outChanSeq, chID)
+	delete(c.outChanUnenc, chID)
 	err := c.writeRaw(raw)
 	c.sendMu.Unlock()
 	if err != nil {
@@ -1377,6 +1399,8 @@ func (c *partyClient) sendChannelData(chID uint32, payload []byte, reliable, seq
 				c.outChanSeq[chID]++
 			}
 			seq = c.outChanSeq[chID]
+		} else if reliable {
+			c.outChanRelUnseq[chID]++
 		}
 		sub := XRNMSub{
 			SubType:    XRNMSubData,
@@ -1446,9 +1470,16 @@ func (c *partyClient) sendChannelData(chID uint32, payload []byte, reliable, seq
 func (c *partyClient) buildOutboundPacketLocked(sub XRNMSub) []byte {
 	pktID := c.sendNextPktID
 	c.sendNextPktID = (c.sendNextPktID + 1) & 0x03FF
+	// XRNM 1.5 GenerateAck: 0=none, 1=lazy (wLazyAckPeriod), 2=normal
+	// (wNormalAckPeriod <= 16ms), 3=immediate DACK.
 	ackType := uint8(0)
 	if sub.Reliable {
-		ackType = 1
+		if sub.SubType == XRNMSubCreateChannel || sub.SubType == XRNMSubTerminateChannel ||
+			sub.ChannelID == XRNMChanAdmin || sub.ChannelID == XRNMChanInvitation {
+			ackType = 3
+		} else {
+			ackType = 2
+		}
 	}
 	var raw []byte
 	if c.outChanUnenc[sub.ChannelID] {
