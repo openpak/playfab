@@ -352,6 +352,7 @@ type sentPkt struct {
 	raw      []byte
 	sentAt   time.Time
 	reliable bool
+	retries  int
 }
 
 type fragState struct {
@@ -447,6 +448,9 @@ func (c *partyClient) run() {
 		_ = c.conn.SetReadDeadline(time.Now().Add(clientIdleTimeout))
 		n, err := c.conn.Read(buf)
 		if err != nil {
+			if c.connected {
+				log.Printf("[party] dev=%d read closed err=%v", c.deviceIndex, err)
+			}
 			return
 		}
 		if n < 3 {
@@ -486,6 +490,14 @@ func (c *partyClient) retransmitLoop() {
 						pkt[5] = byte(nel & 0xFF)
 					}
 					sp.sentAt = now
+					sp.retries++
+					if sp.retries == 10 {
+						hdr := sp.raw
+						if len(hdr) > 16 {
+							hdr = hdr[:16]
+						}
+						log.Printf("[party] dev=%d unacked pkt=%d sendNEL=%d len=%d hdr=%x", c.deviceIndex, sp.pktID, nel, len(sp.raw), hdr)
+					}
 					resend = append(resend, pkt)
 				}
 			}
@@ -712,6 +724,7 @@ func (c *partyClient) sendInitialNetworkSync() {
 	netw.lastActivity = time.Now()
 	netw.mu.Unlock()
 
+	log.Printf("[party] dev=%d sync peers=%d eps=%d", c.deviceIndex, len(existingPeers), len(existingEps))
 	// 1. NetworkInformation (0x20) MUST be sent first (state 4 -> 5)!
 	c.sendAdmin(EncodeNetworkInformation(cookie, c.deviceIndex))
 
@@ -998,6 +1011,7 @@ func (c *partyClient) handleClientCreateChannel(sub XRNMSub) {
 	}
 	c.net.mu.Unlock()
 
+	log.Printf("[party] dev=%d create ep=%d domain=%d chType=%d inCh=%d notify=%d", c.deviceIndex, ep.id, ep.domain, ep.channelType, sub.ChannelID, len(ops))
 	meta := EncodeRelayCreateEndpointV2(ep.domain, ep.id, 1, ep.creatorUserID, ep.customData)
 	for _, op := range ops {
 		op.peer.sendCreateChannel(op.outCh, ep.channelType, meta)
@@ -1048,6 +1062,9 @@ func (c *partyClient) handleEndpointData(chID uint32, payload []byte, reliable, 
 	}
 
 	hdr := payload[0]
+	if n := c.relay.packetsMoved.Load(); n < 20 {
+		log.Printf("[party] dev=%d ep=%d ch=%d hdr=0x%02x len=%d rel=%v seq=%v", c.deviceIndex, ep.id, chID, hdr, len(payload), reliable, sequential)
+	}
 	switch {
 	case hdr == 0x03: // EndpointForwardConfigurationAssignment
 		if len(payload) < 6 {
@@ -1168,6 +1185,9 @@ func (c *partyClient) forwardTargetedLocked(src *partyEndpoint, targets []uint16
 	}
 	c.net.mu.Unlock()
 
+	if n := c.relay.packetsMoved.Load(); n < 20 {
+		log.Printf("[party] dev=%d fwd targeted ep=%d targets=%v ops=%d stride=%d", c.deviceIndex, src.id, targets, len(ops), stride)
+	}
 	for _, op := range ops {
 		framed := EncodeDataFromEndpointV1(false, op.targets, appData)
 		op.peer.sendChannelData(op.outCh, framed, reliable, sequential)
