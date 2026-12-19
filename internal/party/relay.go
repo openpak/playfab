@@ -366,8 +366,9 @@ type partyClient struct {
 	conn  net.Conn
 
 	// Handshake & network identity (set during XRNM handshake).
-	connected      bool
-	clientLinkID   uint32
+	connected       bool
+	initialSyncSent bool
+	clientLinkID    uint32
 	serverLinkID   uint32
 	combinedLinkID uint32
 	deviceInfo     DeviceInfoV5
@@ -503,6 +504,7 @@ func (c *partyClient) cleanup() {
 		return
 	}
 	netw.mu.Lock()
+	wasSynced := c.initialSyncSent
 	delete(netw.devices, c.deviceIndex)
 	netw.lastActivity = time.Now()
 
@@ -514,7 +516,7 @@ func (c *partyClient) cleanup() {
 			delete(netw.endpoints, k)
 		}
 	}
-	// Gather remaining peers and their outbound channels to terminate.
+	// Gather remaining synced peers and their outbound channels to terminate.
 	type termOp struct {
 		peer  *partyClient
 		outCh uint32
@@ -522,7 +524,12 @@ func (c *partyClient) cleanup() {
 	var terms []termOp
 	peers := make([]*partyClient, 0, len(netw.devices))
 	for _, peer := range netw.devices {
-		peers = append(peers, peer)
+		if !peer.initialSyncSent {
+			continue
+		}
+		if wasSynced {
+			peers = append(peers, peer)
+		}
 		for _, ep := range owned {
 			k := epKey{domain: ep.domain, id: ep.id}
 			if chID, ok := peer.remoteEpToOutCh[k]; ok {
@@ -648,7 +655,28 @@ func (c *partyClient) handleConnectComplete(body []byte) {
 	c.pubRing = newEndpointRing(devIdx, netw.cookie.MaxPublicEndpointsPerDevice)
 	c.privRing = newEndpointRing(devIdx, netw.cookie.MaxPrivateEndpointsPerDevice)
 
-	// Snapshot existing state for initial sync before inserting this client.
+	netw.devices[devIdx] = c
+	netw.lastActivity = time.Now()
+	netw.mu.Unlock()
+
+	log.Printf("[party] device %d joined network %s (%s)", devIdx, FormatGUID(c.deviceInfo.NetworkID), c.conn.RemoteAddr())
+}
+
+// sendInitialNetworkSync delivers NetworkInformation (0x20), active invitations,
+// existing synced peers, and their endpoints immediately after the client's
+// first AuthenticationResponse (0x0d) transitions Party.nro from state 3 -> 4.
+func (c *partyClient) sendInitialNetworkSync() {
+	netw := c.net
+	if netw == nil {
+		return
+	}
+	netw.mu.Lock()
+	if c.initialSyncSent {
+		netw.mu.Unlock()
+		return
+	}
+	c.initialSyncSent = true
+
 	cookie := netw.cookie
 	type invEntry struct {
 		id  uint32
@@ -660,6 +688,9 @@ func (c *partyClient) handleConnectComplete(body []byte) {
 	}
 	existingPeers := make([]*partyClient, 0, len(netw.devices))
 	for _, peer := range netw.devices {
+		if peer.deviceIndex == c.deviceIndex || !peer.initialSyncSent {
+			continue
+		}
 		existingPeers = append(existingPeers, peer)
 	}
 	type epSnap struct {
@@ -668,19 +699,18 @@ func (c *partyClient) handleConnectComplete(body []byte) {
 	}
 	existingEps := make([]epSnap, 0, len(netw.endpoints))
 	for _, ep := range netw.endpoints {
+		if ep.ownerDeviceIdx == c.deviceIndex {
+			continue
+		}
 		chID := c.allocOutChannelLocked()
 		c.remoteEpToOutCh[epKey{domain: ep.domain, id: ep.id}] = chID
 		existingEps = append(existingEps, epSnap{ep: ep, outCh: chID})
 	}
-
-	netw.devices[devIdx] = c
 	netw.lastActivity = time.Now()
 	netw.mu.Unlock()
 
-	log.Printf("[party] device %d joined network %s (%s)", devIdx, FormatGUID(c.deviceInfo.NetworkID), c.conn.RemoteAddr())
-
-	// 1. NetworkInformation (0x20) MUST be sent first!
-	c.sendAdmin(EncodeNetworkInformation(cookie, devIdx))
+	// 1. NetworkInformation (0x20) MUST be sent first (state 4 -> 5)!
+	c.sendAdmin(EncodeNetworkInformation(cookie, c.deviceIndex))
 
 	// 2. Active invitations (including initial invitation from SessionCookie).
 	for _, ie := range invs {
@@ -696,8 +726,8 @@ func (c *partyClient) handleConnectComplete(body []byte) {
 		c.sendCreateChannel(snap.outCh, meta)
 	}
 
-	// 4. Notify existing peers that this device joined.
-	joinedMsg := EncodeRemoteDeviceJoinedV1(devIdx, c.deviceInfo.DeviceInstanceID, c.deviceInfo.ProtoMajor, c.deviceInfo.ProtoMinor)
+	// 4. Notify existing synced peers that this device joined.
+	joinedMsg := EncodeRemoteDeviceJoinedV1(c.deviceIndex, c.deviceInfo.DeviceInstanceID, c.deviceInfo.ProtoMajor, c.deviceInfo.ProtoMinor)
 	for _, peer := range existingPeers {
 		peer.sendAdmin(joinedMsg)
 	}
@@ -845,6 +875,9 @@ func (c *partyClient) handleAdminMessage(payload []byte) {
 			c.authedUsers[req.UserID] = true
 		}
 		c.sendAdmin(EncodeAuthResponse(status, req.UserID))
+		if !c.initialSyncSent {
+			c.sendInitialNetworkSync()
+		}
 
 	case CofaC2RDeauthenticateUser:
 		uid, _, err := DecodePackedString(payload[1:])
@@ -950,8 +983,9 @@ func (c *partyClient) handleClientCreateChannel(sub XRNMSub) {
 	c.net.endpoints[epKey{domain: ep.domain, id: ep.id}] = ep
 	var ops []notifyOp
 	for _, peer := range c.net.devices {
-		// CRITICAL: Never echo CREATE_CHANNEL back to the creating device!
-		if peer.deviceIndex == c.deviceIndex {
+		// CRITICAL: Never echo CREATE_CHANNEL back to the creating device or to
+		// an unauthenticated peer that has not received NetworkInformation yet.
+		if peer.deviceIndex == c.deviceIndex || !peer.initialSyncSent {
 			continue
 		}
 		outCh := peer.allocOutChannelLocked()
@@ -1140,7 +1174,7 @@ func (c *partyClient) forwardTargetedLocked(src *partyEndpoint, targets []uint16
 func (c *partyClient) otherPeersLocked() []*partyClient {
 	peers := make([]*partyClient, 0, len(c.net.devices))
 	for _, peer := range c.net.devices {
-		if peer.deviceIndex != c.deviceIndex {
+		if peer.deviceIndex != c.deviceIndex && peer.initialSyncSent {
 			peers = append(peers, peer)
 		}
 	}

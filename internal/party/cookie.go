@@ -42,7 +42,7 @@ func DefaultCreationCookie() CreationCookie {
 		MaxUsersPerDevice:            4,
 		MaxDevicesPerUser:            4,
 		MaxPublicEndpointsPerDevice:  32,
-		MaxPrivateEndpointsPerDevice: 32,
+		MaxPrivateEndpointsPerDevice: 8,
 		MigrationPeriodSeconds:       60,
 		InitialInvitation: InvitationConfig{
 			Identifier:   "default",
@@ -82,6 +82,8 @@ func DecodeCreationCookie(encoded string) (CreationCookie, error) {
 	}
 	if c.MaxDevices == 0 {
 		c.MaxDevices = 32
+	} else if c.MaxDevices > 128 {
+		c.MaxDevices = 128
 	}
 	if c.MaxUsersPerDevice == 0 {
 		c.MaxUsersPerDevice = 4
@@ -89,11 +91,14 @@ func DecodeCreationCookie(encoded string) (CreationCookie, error) {
 	if c.MaxDevicesPerUser == 0 {
 		c.MaxDevicesPerUser = 4
 	}
-	if c.MaxPublicEndpointsPerDevice == 0 {
+	if c.MaxPublicEndpointsPerDevice == 0 && c.MaxPrivateEndpointsPerDevice == 0 {
 		c.MaxPublicEndpointsPerDevice = 32
 	}
-	if c.MaxPrivateEndpointsPerDevice == 0 {
-		c.MaxPrivateEndpointsPerDevice = 32
+	if c.MaxPublicEndpointsPerDevice > 32 {
+		c.MaxPublicEndpointsPerDevice = 32
+	}
+	if c.MaxPrivateEndpointsPerDevice > 8 {
+		c.MaxPrivateEndpointsPerDevice = 8
 	}
 	if len(raw) > 20 {
 		inv, _, err := DecodeInvitationConfig(raw[20:])

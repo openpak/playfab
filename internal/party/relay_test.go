@@ -326,13 +326,33 @@ func TestRelayEndToEndTwoClients(t *testing.T) {
 	dev1[0] = 0x11
 	c1.handshake(netID, dev1, 0x10101010)
 
-	// 1. NetworkInformation (0x20) with directPeer=0, localDeviceIndex=1, and 1-based XRNM wSeq=1.
+	// 1. Authenticate first (Cofa 3.9 state 3 -> 4): bad token -> 0x02 (does not
+	// send NetworkInformation), then good token -> 0x01 followed by NetworkInformation
+	// (0x20) and RemoteInvitationCreated (0x14), then reauth -> 0x08.
+	c1.sendSub(XRNMSub{SubType: XRNMSubData, Reliable: true, Sequential: true, ChannelID: XRNMChanAdmin, Payload: EncodeAuthRequest("USER1", "open-invite", "wrong")})
 	sub := c1.nextSub(3 * time.Second)
-	if sub.ChannelID != XRNMChanAdmin || sub.Payload[0] != CofaR2CNetworkInformation {
-		t.Fatalf("expected NetworkInformation, got ch=%d op=0x%02x", sub.ChannelID, sub.Payload[0])
+	if sub.ChannelID != XRNMChanAdmin || sub.Payload[0] != CofaR2CAuthenticationResponse || sub.Payload[1] != CofaAuthStatusInvalidToken {
+		t.Fatalf("expected auth reject 0x02, got ch=%d payload=%x", sub.ChannelID, sub.Payload)
 	}
 	if !sub.HasSeq || sub.Seq != 1 {
 		t.Fatalf("expected first reliable sequential sub wSeq=1, got hasSeq=%v seq=%d", sub.HasSeq, sub.Seq)
+	}
+	c1.sendSub(XRNMSub{SubType: XRNMSubData, Reliable: true, Sequential: true, ChannelID: XRNMChanAdmin, Payload: EncodeAuthRequest("USER1", "open-invite", "valid-tok-USER1")})
+	sub = c1.nextSub(3 * time.Second)
+	if sub.Payload[0] != CofaR2CAuthenticationResponse || sub.Payload[1] != CofaAuthStatusSucceeded {
+		t.Fatalf("expected auth ok 0x01, got %x", sub.Payload)
+	}
+	if !sub.HasSeq || sub.Seq != 2 {
+		t.Fatalf("expected second reliable sequential sub wSeq=2, got hasSeq=%v seq=%d", sub.HasSeq, sub.Seq)
+	}
+
+	// 2. NetworkInformation (0x20) arrives right after first successful auth (state 4 -> 5).
+	sub = c1.nextSub(3 * time.Second)
+	if sub.ChannelID != XRNMChanAdmin || sub.Payload[0] != CofaR2CNetworkInformation {
+		t.Fatalf("expected NetworkInformation, got ch=%d op=0x%02x", sub.ChannelID, sub.Payload[0])
+	}
+	if !sub.HasSeq || sub.Seq != 3 {
+		t.Fatalf("expected third reliable sequential sub wSeq=3, got hasSeq=%v seq=%d", sub.HasSeq, sub.Seq)
 	}
 	if sub.Payload[15] != 0x00 {
 		t.Fatalf("expected directPeer=0x00, got 0x%02x", sub.Payload[15])
@@ -341,26 +361,16 @@ func TestRelayEndToEndTwoClients(t *testing.T) {
 		t.Fatalf("expected localDeviceIndex=1, got %d", devIdx)
 	}
 
-	// 2. RemoteInvitationCreated (0x14) for initial invitation (wSeq=2).
+	// 3. RemoteInvitationCreated (0x14) for initial invitation (wSeq=4).
 	sub = c1.nextSub(3 * time.Second)
 	if sub.Payload[0] != CofaR2CRemoteInvitationCreated {
 		t.Fatalf("expected RemoteInvitationCreated, got 0x%02x", sub.Payload[0])
 	}
-	if !sub.HasSeq || sub.Seq != 2 {
-		t.Fatalf("expected second reliable sequential sub wSeq=2, got hasSeq=%v seq=%d", sub.HasSeq, sub.Seq)
+	if !sub.HasSeq || sub.Seq != 4 {
+		t.Fatalf("expected fourth reliable sequential sub wSeq=4, got hasSeq=%v seq=%d", sub.HasSeq, sub.Seq)
 	}
 
-	// 3. Authenticate with bad token -> 0x02, then good token -> 0x01, then reauth -> 0x08.
-	c1.sendSub(XRNMSub{SubType: XRNMSubData, Reliable: true, Sequential: true, ChannelID: XRNMChanAdmin, Payload: EncodeAuthRequest("USER1", "open-invite", "wrong")})
-	sub = c1.nextSub(3 * time.Second)
-	if sub.Payload[0] != CofaR2CAuthenticationResponse || sub.Payload[1] != CofaAuthStatusInvalidToken {
-		t.Fatalf("expected auth reject 0x02, got %x", sub.Payload)
-	}
-	c1.sendSub(XRNMSub{SubType: XRNMSubData, Reliable: true, Sequential: true, ChannelID: XRNMChanAdmin, Payload: EncodeAuthRequest("USER1", "open-invite", "valid-tok-USER1")})
-	sub = c1.nextSub(3 * time.Second)
-	if sub.Payload[0] != CofaR2CAuthenticationResponse || sub.Payload[1] != CofaAuthStatusSucceeded {
-		t.Fatalf("expected auth ok 0x01, got %x", sub.Payload)
-	}
+	// Reauthentication returns 0x08 without re-sending NetworkInformation.
 	c1.sendSub(XRNMSub{SubType: XRNMSubData, Reliable: true, Sequential: true, ChannelID: XRNMChanAdmin, Payload: EncodeAuthRequest("USER1", "open-invite", "valid-tok-USER1")})
 	sub = c1.nextSub(3 * time.Second)
 	if sub.Payload[0] != CofaR2CAuthenticationResponse || sub.Payload[1] != CofaAuthStatusReauthenticated {
@@ -401,14 +411,20 @@ func TestRelayEndToEndTwoClients(t *testing.T) {
 		}
 	}
 
-	// --- Client 2 (Joiner) connects ---
+	// --- Client 2 (Joiner) connects & authenticates ---
 	c2 := dialTestClient(t, relay.Stats().ListenAddr, relay.Thumbprint())
 	var dev2 [16]byte
 	dev2[0] = 0x22
 	c2.handshake(netID, dev2, 0x20202020)
 
-	// Client 2 receives: NetworkInformation (devIdx=2), RemoteInvitationCreated, RemoteDeviceJoinedV1 (devIdx=1), CREATE_CHANNEL (epID=4).
+	c2.sendSub(XRNMSub{SubType: XRNMSubData, Reliable: true, Sequential: true, ChannelID: XRNMChanAdmin, Payload: EncodeAuthRequest("USER2", "open-invite", "valid-tok-USER2")})
 	s := c2.nextSub(3 * time.Second)
+	if s.Payload[0] != CofaR2CAuthenticationResponse || s.Payload[1] != CofaAuthStatusSucceeded {
+		t.Fatalf("c2 auth failed: %x", s.Payload)
+	}
+
+	// Client 2 receives: NetworkInformation (devIdx=2), RemoteInvitationCreated, RemoteDeviceJoinedV1 (devIdx=1), CREATE_CHANNEL (epID=4).
+	s = c2.nextSub(3 * time.Second)
 	if s.Payload[0] != CofaR2CNetworkInformation || binary.LittleEndian.Uint16(s.Payload[16:18]) != 2 {
 		t.Fatalf("c2 expected NetworkInformation devIdx=2, got %x", s.Payload)
 	}
@@ -442,12 +458,7 @@ func TestRelayEndToEndTwoClients(t *testing.T) {
 		t.Fatalf("c1 expected RemoteDeviceJoinedV1(2), got %x", s.Payload)
 	}
 
-	// Client 2 authenticates & creates its own public endpoint (deviceIndex=2, stride=4 => endpointId = 8).
-	c2.sendSub(XRNMSub{SubType: XRNMSubData, Reliable: true, Sequential: true, ChannelID: XRNMChanAdmin, Payload: EncodeAuthRequest("USER2", "open-invite", "valid-tok-USER2")})
-	s = c2.nextSub(3 * time.Second)
-	if s.Payload[0] != CofaR2CAuthenticationResponse || s.Payload[1] != CofaAuthStatusSucceeded {
-		t.Fatalf("c2 auth failed: %x", s.Payload)
-	}
+	// Client 2 creates its own public endpoint (deviceIndex=2, stride=4 => endpointId = 8).
 	c2.sendSub(XRNMSub{
 		SubType:    XRNMSubCreateChannel,
 		Reliable:   true,
