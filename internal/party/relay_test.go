@@ -160,6 +160,8 @@ func (tc *testPartyClient) handshake(netID, devInstanceID [16]byte, clientLinkID
 	serverLinkID := binary.BigEndian.Uint32(body[13:17])
 	serverTS := binary.BigEndian.Uint32(body[21:25])
 	combined := clientLinkID ^ serverLinkID
+	tc.pktID = uint16(combined>>16) & 0x03FF
+	tc.recvNEL = uint16(combined) & 0x03FF
 
 	comp := EncodeConnectComplete(combined, serverTS)
 	if _, err := tc.conn.Write(comp); err != nil {

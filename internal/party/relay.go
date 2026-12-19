@@ -391,7 +391,6 @@ type partyClient struct {
 	recvSeen     [1024]bool
 	recvFrags    map[uint32]*fragState
 	lastRecvTime time.Time
-	diagCount    int
 
 	// Outbound XRNM state (guarded by sendMu).
 	sendMu        sync.Mutex
@@ -603,6 +602,16 @@ func (c *partyClient) handleConnectRequest(body []byte) {
 		c.clientLinkID = req.ClientLinkID
 		c.combinedLinkID = c.clientLinkID ^ c.serverLinkID
 		c.deviceInfo = devInfo
+		// XRNM 1.5 SaveRemoteLinkId: seed 10-bit packet IDs from combinedLinkID.
+		// Outgoing client sends starting at (combined >> 16) & 0x3FF and expects
+		// relay packets starting at combined & 0x3FF.
+		initRecv := uint16(c.combinedLinkID>>16) & 0x03FF
+		initSend := uint16(c.combinedLinkID) & 0x03FF
+		c.recvNEL = initRecv
+		c.sendMu.Lock()
+		c.sendNEL = initRecv
+		c.sendNextPktID = initSend
+		c.sendMu.Unlock()
 	}
 	maxCh := req.MaxSendChannels
 	if maxCh == 0 || maxCh > 1024 {
@@ -702,11 +711,6 @@ func (c *partyClient) handleDataPacket(body []byte) {
 	c.processPeerAck(pkt.NEL)
 
 	diff := seqDiff10(pkt.PktID, c.recvNEL)
-	if c.diagCount < 16 {
-		c.diagCount++
-		log.Printf("[party] dev=%d DATA hdr=%x pktID=%d peerNEL=%d recvNEL=%d diff=%d subs=%d len=%d",
-			c.deviceIndex, body[:min(6, len(body))], pkt.PktID, pkt.NEL, c.recvNEL, diff, len(pkt.Subs), len(body))
-	}
 	if diff < 0 {
 		// Duplicate packet; send DACK so peer clears its retransmit queue.
 		c.sendDack()
