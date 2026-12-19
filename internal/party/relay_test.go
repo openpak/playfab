@@ -339,8 +339,8 @@ func TestRelayEndToEndTwoClients(t *testing.T) {
 	}
 	c1.sendSub(XRNMSub{SubType: XRNMSubData, Reliable: true, Sequential: true, ChannelID: XRNMChanAdmin, Payload: EncodeAuthRequest("USER1", "open-invite", "valid-tok-USER1")})
 	sub = c1.nextSub(3 * time.Second)
-	if sub.Payload[0] != CofaR2CAuthenticationResponse || sub.Payload[1] != CofaAuthStatusSucceeded {
-		t.Fatalf("expected auth ok 0x01, got %x", sub.Payload)
+	if sub.Payload[0] != CofaR2CAuthenticationResponse || sub.Payload[1] != CofaAuthStatusSucceeded || string(sub.Payload[2:]) != "USER1" {
+		t.Fatalf("expected auth ok 0x01 for raw USER1, got %x", sub.Payload)
 	}
 	if !sub.HasSeq || sub.Seq != 2 {
 		t.Fatalf("expected second reliable sequential sub wSeq=2, got hasSeq=%v seq=%d", sub.HasSeq, sub.Seq)

@@ -161,10 +161,13 @@ func EncodeAuthRequest(userID, invitationID, entityToken string) []byte {
 }
 
 // EncodeAuthResponse builds AuthenticationResponse (0x0d).
+// Party.nro's HandleAuthenticationResponseMessage (0x389bbc) parses byte 2..end
+// via CopyAndNullTerminateNetworkString (raw UTF-8 bytes, no length prefix).
 func EncodeAuthResponse(status uint8, userID string) []byte {
-	var out []byte
-	out = append(out, CofaR2CAuthenticationResponse, status)
-	out = append(out, EncodePackedString(userID)...)
+	out := make([]byte, 2+len(userID))
+	out[0] = CofaR2CAuthenticationResponse
+	out[1] = status
+	copy(out[2:], userID)
 	return out
 }
 
