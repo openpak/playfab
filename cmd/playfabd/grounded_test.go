@@ -142,6 +142,16 @@ func TestGroundedEndToEndFlow(t *testing.T) {
 	if w.Code != 200 || !strings.Contains(w.Body.String(), login.PlayFabID) {
 		t.Fatalf("NSA ID lookup failed: %d %s", w.Code, w.Body)
 	}
+	// Verify unpadded hex ("4ec9d9ae62425ec") and decimal uint64 ("354831351477241324") both resolve a 0-padded 16-char NSA ID.
+	if err := s.state.upsertPlatformLink("DB8C6", "acct-1", platformNintendoSwitchAccount, "04ec9d9ae62425ec", s.now()); err != nil {
+		t.Fatalf("upsert padded NSA: %v", err)
+	}
+	for _, variant := range []string{"4ec9d9ae62425ec", "04EC9D9AE62425EC", "354831351477241324"} {
+		w = callHost(s, groundedHost, "/Client/GetPlayFabIDsFromNintendoServiceAccountIds", `{"NintendoAccountIds":["`+variant+`"]}`, sessionHdr)
+		if w.Code != 200 || !strings.Contains(w.Body.String(), login.PlayFabID) {
+			t.Fatalf("NSA ID lookup variant %q failed: %d %s", variant, w.Code, w.Body)
+		}
+	}
 	w = callHost(s, groundedHost, "/Client/GetPlayFabIDsFromXboxLiveIDs", `{"XboxLiveAccountIDs":["2535412345678901"],"Sandbox":"RETAIL"}`, sessionHdr)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), login.PlayFabID) {
 		t.Fatalf("XBL ID lookup failed: %d %s", w.Code, w.Body)

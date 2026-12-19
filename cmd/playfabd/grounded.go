@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -573,31 +574,60 @@ func (s *server) getPlayFabIDsFromNintendoServiceAccountIds(w http.ResponseWrite
 		failure(w, 400, "InvalidParams", 1000, "Too many NintendoAccountIds.")
 		return
 	}
+	matched := 0
 	results := make([]map[string]string, 0, len(in.NintendoAccountIds))
 	for _, nsaID := range in.NintendoAccountIds {
 		trimmed := strings.TrimSpace(nsaID)
 		if trimmed == "" {
 			continue
 		}
-		pfID, ok := s.state.lookupPlayFabIDByPlatform(cfg.Title, platformNintendoSwitchAccount, trimmed)
-		if !ok {
-			pfID, ok = s.state.lookupPlayFabIDByPlatform(cfg.Title, platformNintendoSwitchPID, trimmed)
-		}
-		if !ok {
-			// Also handle 16-char hex PID -> decimal PID conversion.
-			if u, err := strconv.ParseUint(trimmed, 16, 64); err == nil {
-				pfID, ok = s.state.lookupPlayFabIDByPlatform(cfg.Title, platformNintendoSwitchPID, strconv.FormatUint(u, 10))
-			} else if u, err := strconv.ParseUint(trimmed, 10, 64); err == nil {
-				pfID, ok = s.state.lookupPlayFabIDByPlatform(cfg.Title, platformNintendoSwitchAccount, fmt.Sprintf("%016x", u))
-			}
-		}
+		pfID, ok := s.lookupNintendoPlayFabID(cfg.Title, trimmed)
 		entry := map[string]string{"NintendoServiceAccountId": nsaID}
 		if ok {
 			entry["PlayFabId"] = pfID
+			matched++
 		}
 		results = append(results, entry)
 	}
+	if len(in.NintendoAccountIds) > 0 {
+		log.Printf("[playfab] title=%s GetPlayFabIDsFromNintendoServiceAccountIds requested=%d matched=%d", cfg.Title, len(in.NintendoAccountIds), matched)
+	}
 	success(w, map[string]any{"Data": results})
+}
+
+func (s *server) lookupNintendoPlayFabID(title, raw string) (string, bool) {
+	if pfID, ok := s.state.lookupPlayFabIDByPlatform(title, platformNintendoSwitchAccount, raw); ok {
+		return pfID, true
+	}
+	if pfID, ok := s.state.lookupPlayFabIDByPlatform(title, platformNintendoSwitchPID, raw); ok {
+		return pfID, true
+	}
+	// Handle unpadded hex (e.g. "4ec9d9ae62425ec" -> "04ec9d9ae62425ec"), 0x-prefixed hex,
+	// and decimal uint64 NSA IDs or NEX PIDs independently (do not skip decimal when hex parses).
+	hexTrimmed := strings.TrimPrefix(strings.TrimPrefix(raw, "0x"), "0X")
+	if u, err := strconv.ParseUint(hexTrimmed, 16, 64); err == nil {
+		if pfID, ok := s.state.lookupPlayFabIDByPlatform(title, platformNintendoSwitchAccount, fmt.Sprintf("%016x", u)); ok {
+			return pfID, true
+		}
+		if pfID, ok := s.state.lookupPlayFabIDByPlatform(title, platformNintendoSwitchAccount, strconv.FormatUint(u, 16)); ok {
+			return pfID, true
+		}
+		if pfID, ok := s.state.lookupPlayFabIDByPlatform(title, platformNintendoSwitchPID, strconv.FormatUint(u, 10)); ok {
+			return pfID, true
+		}
+	}
+	if u, err := strconv.ParseUint(raw, 10, 64); err == nil {
+		if pfID, ok := s.state.lookupPlayFabIDByPlatform(title, platformNintendoSwitchAccount, fmt.Sprintf("%016x", u)); ok {
+			return pfID, true
+		}
+		if pfID, ok := s.state.lookupPlayFabIDByPlatform(title, platformNintendoSwitchAccount, strconv.FormatUint(u, 16)); ok {
+			return pfID, true
+		}
+		if pfID, ok := s.state.lookupPlayFabIDByPlatform(title, platformNintendoSwitchPID, strconv.FormatUint(u, 10)); ok {
+			return pfID, true
+		}
+	}
+	return "", false
 }
 
 func (s *server) getPlayFabIDsFromXboxLiveIDs(w http.ResponseWriter, r *http.Request, cfg titleConfig) {
