@@ -139,7 +139,11 @@ func main() {
 	defer stop()
 	rw := emit.FromEnv("playfab")
 	if rw.Enabled() && s.party != nil {
-		defer rw.Close()
+		defer func() {
+			flushCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			rw.Close(flushCtx)
+		}()
 		s.startPartyRewardsWatcher(ctx, rw)
 		log.Printf("[playfab] Party session rewards watcher enabled")
 	}

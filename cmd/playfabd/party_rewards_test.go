@@ -53,8 +53,7 @@ func TestPartySessionTrackerCrossplayAndDedup(t *testing.T) {
 }
 
 func TestBuildPartySessionRoomsSkipsSwitchNEX(t *testing.T) {
-	s, cleanup := testServer(t)
-	defer cleanup()
+	s, _, _ := testServiceWithApp(t, groundedApplication)
 
 	now := s.now().UTC()
 	p1, _, err := s.state.login("DB8C6", "11111111-1111-1111-1111-111111111111", true, now)
