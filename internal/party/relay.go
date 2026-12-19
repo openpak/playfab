@@ -260,6 +260,7 @@ type epKey struct {
 type partyEndpoint struct {
 	id              uint16
 	domain          uint8
+	channelType     uint8 // XRNM channel type: 0=encrypted, 1=unencrypted
 	ownerDeviceIdx  uint16
 	creatorWireChID uint32
 	creatorUserID   string
@@ -398,6 +399,7 @@ type partyClient struct {
 	sendNextPktID  uint16
 	outCreateCount uint16
 	outChanSeq     map[uint32]uint16
+	outChanUnenc   map[uint32]bool
 	unacked        map[uint16]*sentPkt
 	sendNEL        uint16
 
@@ -415,6 +417,7 @@ func newPartyClient(relay *Relay, conn net.Conn) *partyClient {
 		nextOutChID:     3, // 1 = Admin, 2 = Invitation
 		recvFrags:       make(map[uint32]*fragState),
 		outChanSeq:      make(map[uint32]uint16),
+		outChanUnenc:    make(map[uint32]bool),
 		unacked:         make(map[uint16]*sentPkt),
 		lastRecvTime:    time.Now(),
 		closed:          make(chan struct{}),
@@ -723,7 +726,7 @@ func (c *partyClient) sendInitialNetworkSync() {
 	}
 	for _, snap := range existingEps {
 		meta := EncodeRelayCreateEndpointV2(snap.ep.domain, snap.ep.id, 1, snap.ep.creatorUserID, snap.ep.customData)
-		c.sendCreateChannel(snap.outCh, meta)
+		c.sendCreateChannel(snap.outCh, snap.ep.channelType, meta)
 	}
 
 	// 4. Notify existing synced peers that this device joined.
@@ -968,6 +971,7 @@ func (c *partyClient) handleClientCreateChannel(sub XRNMSub) {
 	ep := &partyEndpoint{
 		id:              epID,
 		domain:          req.Domain,
+		channelType:     cc.ChannelType,
 		ownerDeviceIdx:  c.deviceIndex,
 		creatorWireChID: sub.ChannelID,
 		creatorUserID:   req.CreatorUserID,
@@ -996,7 +1000,7 @@ func (c *partyClient) handleClientCreateChannel(sub XRNMSub) {
 
 	meta := EncodeRelayCreateEndpointV2(ep.domain, ep.id, 1, ep.creatorUserID, ep.customData)
 	for _, op := range ops {
-		op.peer.sendCreateChannel(op.outCh, meta)
+		op.peer.sendCreateChannel(op.outCh, ep.channelType, meta)
 	}
 }
 
@@ -1204,16 +1208,19 @@ func (c *partyClient) sendAdmin(payload []byte) {
 	c.sendChannelData(XRNMChanAdmin, payload, true, true)
 }
 
-func (c *partyClient) sendCreateChannel(chID uint32, channelData []byte) {
+func (c *partyClient) sendCreateChannel(chID uint32, channelType uint8, channelData []byte) {
 	c.sendMu.Lock()
 	createCount := c.outCreateCount
 	c.outCreateCount++
+	if channelType != 0 {
+		c.outChanUnenc[chID] = true
+	}
 	sub := XRNMSub{
 		SubType:    XRNMSubCreateChannel,
 		Reliable:   true,
 		Sequential: false,
 		ChannelID:  chID,
-		Payload:    EncodeCreateChannelSub(0, createCount, channelData),
+		Payload:    EncodeCreateChannelSub(channelType, createCount, channelData),
 	}
 	raw := c.buildOutboundPacketLocked(sub)
 	c.sendMu.Unlock()
@@ -1322,7 +1329,12 @@ func (c *partyClient) buildOutboundPacketLocked(sub XRNMSub) []byte {
 	if sub.Reliable {
 		ackType = 1
 	}
-	raw := EncodeDataPacket(ackType, pktID, c.sendNEL, sub)
+	var raw []byte
+	if c.outChanUnenc[sub.ChannelID] {
+		raw = EncodeUnencryptedDataPacket(ackType, pktID, c.sendNEL, sub)
+	} else {
+		raw = EncodeDataPacket(ackType, pktID, c.sendNEL, sub)
+	}
 	if sub.Reliable {
 		c.unacked[pktID] = &sentPkt{
 			pktID:    pktID,

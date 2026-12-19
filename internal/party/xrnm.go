@@ -358,10 +358,25 @@ func ParseDataPacket(body []byte) (XRNMDataPacket, error) {
 	return pkt, nil
 }
 
-// EncodeDataPacket builds an XRNM DATA datagram containing one or more sub-messages.
+// EncodeDataPacket builds an XRNM DATA datagram containing one or more sub-messages
+// in the encrypted portion (encryptedBodySize = len(body)).
 // Each sub-message uses an explicit 16-bit BE size and explicit wSeq (when
 // sequential) so every packet is unambiguous to Party.nro's ParseHeader.
 func EncodeDataPacket(ackType uint8, wPktID, wNEL uint16, subs ...XRNMSub) []byte {
+	body := buildDataPacketBody(ackType, wPktID, wNEL, subs...)
+	return wrapXRNM(body)
+}
+
+// EncodeUnencryptedDataPacket builds an XRNM DATA datagram whose 4-byte DATA
+// header is in the encrypted portion (encryptedBodySize = 4) and whose
+// sub-messages follow in the unencrypted portion (required by Party.nro for
+// channelType=1 unencrypted endpoint channels).
+func EncodeUnencryptedDataPacket(ackType uint8, wPktID, wNEL uint16, subs ...XRNMSub) []byte {
+	body := buildDataPacketBody(ackType, wPktID, wNEL, subs...)
+	return wrapXRNMWithEncLen(body, 4)
+}
+
+func buildDataPacketBody(ackType uint8, wPktID, wNEL uint16, subs ...XRNMSub) []byte {
 	wPktID &= 0x03FF
 	wNEL &= 0x03FF
 	b0 := byte(0x80) | ((ackType & 0x03) << 5) | byte((wPktID>>8)&0x03)
@@ -395,7 +410,7 @@ func EncodeDataPacket(ackType uint8, wPktID, wNEL uint16, subs ...XRNMSub) []byt
 		}
 		body = append(body, s.Payload...)
 	}
-	return wrapXRNM(body)
+	return body
 }
 
 // CreateChannelSub is the parsed body of XRNM CREATE_CHANNEL (subType 0x01).
@@ -470,20 +485,34 @@ func EncodeTerminateChannelSub(flags uint16, terminateData []byte) []byte {
 }
 
 // UnwrapXRNM strips and verifies the 2-byte BE encryptedBodySize header.
+// For control packets (byte 2 < 0x80), encryptedBodySize must equal the entire
+// remaining body. For DATA packets (byte 2 >= 0x80), XRNM 1.5 allows
+// unencrypted sub-messages to follow the encrypted portion (4 <= encSize <= len-2).
 func UnwrapXRNM(datagram []byte) ([]byte, error) {
 	if len(datagram) < 3 {
 		return nil, errors.New("XRNM datagram too short")
 	}
-	bodyLen := int(binary.BigEndian.Uint16(datagram[0:2]))
-	if bodyLen != len(datagram)-2 {
-		return nil, fmt.Errorf("XRNM body size mismatch: header=%d actual=%d", bodyLen, len(datagram)-2)
+	encLen := int(binary.BigEndian.Uint16(datagram[0:2]))
+	bodyLen := len(datagram) - 2
+	if datagram[2]&0x80 != 0 {
+		if encLen < 4 || encLen > bodyLen {
+			return nil, fmt.Errorf("XRNM DATA encrypted size out of range: enc=%d body=%d", encLen, bodyLen)
+		}
+		return datagram[2:], nil
+	}
+	if encLen != bodyLen {
+		return nil, fmt.Errorf("XRNM body size mismatch: header=%d actual=%d", encLen, bodyLen)
 	}
 	return datagram[2:], nil
 }
 
 func wrapXRNM(body []byte) []byte {
+	return wrapXRNMWithEncLen(body, len(body))
+}
+
+func wrapXRNMWithEncLen(body []byte, encLen int) []byte {
 	out := make([]byte, 2+len(body))
-	binary.BigEndian.PutUint16(out[0:2], uint16(len(body)))
+	binary.BigEndian.PutUint16(out[0:2], uint16(encLen))
 	copy(out[2:], body)
 	return out
 }

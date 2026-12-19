@@ -541,3 +541,35 @@ func TestRelayEndToEndTwoClients(t *testing.T) {
 		t.Fatalf("expected >= 3 relayed packets, got %d", relay.Stats().PacketsRelayed)
 	}
 }
+
+func TestUnwrapXRNMUnencryptedDataPacket(t *testing.T) {
+	sub := XRNMSub{
+		SubType:    XRNMSubCreateChannel,
+		Reliable:   true,
+		Sequential: false,
+		ChannelID:  3,
+		Payload:    EncodeCreateChannelSub(1, 0, EncodeClientCreateEndpointV2(EndpointDomainPublic, "USER1", nil)),
+	}
+	dg := EncodeUnencryptedDataPacket(1, 42, 7, sub)
+	if encLen := binary.BigEndian.Uint16(dg[0:2]); encLen != 4 {
+		t.Fatalf("expected encryptedBodySize=4 for unencrypted DATA packet, got %d", encLen)
+	}
+	body, err := UnwrapXRNM(dg)
+	if err != nil {
+		t.Fatalf("UnwrapXRNM unencrypted DATA packet: %v", err)
+	}
+	pkt, err := ParseDataPacket(body)
+	if err != nil {
+		t.Fatalf("ParseDataPacket: %v", err)
+	}
+	if len(pkt.Subs) != 1 || pkt.Subs[0].SubType != XRNMSubCreateChannel {
+		t.Fatalf("unexpected subs: %+v", pkt.Subs)
+	}
+	cc, err := ParseCreateChannelSub(pkt.Subs[0].Payload)
+	if err != nil {
+		t.Fatalf("ParseCreateChannelSub: %v", err)
+	}
+	if cc.ChannelType != 1 || cc.CreateCount != 0 {
+		t.Fatalf("expected channelType=1 createCount=0, got %+v", cc)
+	}
+}
