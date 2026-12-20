@@ -76,6 +76,13 @@ negotiates Cofa 3.10 for Core Keeper (`94845`) and tracks active sessions under
 
 ## Titles
 
+Minecraft Dungeons II (Switch `v1.2.2.0`, `0100A7C01B792000`, codename `Spicewood`)
+uses PlayFab `83156` (`83156.playfabapi.com`, staging `511EE` / `511ee.playfabapi.com`).
+It uses `LoginWithNintendoServiceAccount`, `LoginWithXbox`/`LinkXboxAccount`,
+`GetEntityToken`, `/MultiplayerServer/ListQosServersForTitle`, and internal token
+verification (`POST /internal/v1/entity/verify` on `:22651`) consumed by
+`openpak/minecraft-dungeons`.
+
 Minecraft Bedrock uses PlayFab `20CA2` (`20ca2.playfabapi.com` and custom host
 `b980a380.minecraft.playfabapi.com`) and Switch application `0100D71004694000`.
 It supports Nintendo service-account, Xbox Live, and CustomID login, both

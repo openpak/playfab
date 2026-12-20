@@ -188,7 +188,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.observePartyTelemetry(rec, r, cfg)
 	case "/Event/WriteEvents":
 		s.writeEvents(rec, r, cfg)
-	case "/MultiplayerServer/ListPartyQosServers":
+	case "/MultiplayerServer/ListPartyQosServers", "/MultiplayerServer/ListQosServersForTitle":
 		s.listPartyQosServers(rec, r, cfg)
 	case "/Party/RequestParty":
 		s.requestParty(rec, r, cfg)

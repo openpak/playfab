@@ -14,6 +14,7 @@ OpenPak's PlayFab Server.
 | Game | Network | Title ID | Module |
 | --- | --- | --- | --- |
 | Minecraft Bedrock | Nintendo Switch | `0100D71004694000` | PlayFab TitleId `20CA2` (`20ca2.playfabapi.com` + `b980a380.minecraft.playfabapi.com`: NSA/Xbox/CustomID login, `master_player_account` entity tokens, publisher data, Catalog v2, Lobby SDK, internal `/internal/v1/entity/verify`, optional Rewards shop) |
+| Minecraft Dungeons II | Nintendo Switch | `0100A7C01B792000` | PlayFab TitleId `83156` (`83156.playfabapi.com`, staging `511ee.playfabapi.com`: NSA/Xbox login, entity tokens, `/MultiplayerServer/ListQosServersForTitle`, internal `/internal/v1/entity/verify`) |
 | [Core Keeper](https://openpak.org/titles#t-72356) | Nintendo Switch | `010070201D1BA000` | PlayFab TitleId `94845` (Nintendo service-account login, entity tokens, Party QoS, PlayFab Party Cofa 3.10 relay, Rewards session tracking) |
 | Super Animal Royale | Nintendo Switch | `0100DB3011E8C000` | PlayFab TitleId `D36D` (recovered from Switch `v1703936` `PlayFabSharedSettings`; optional Rewards shop) |
 | Grounded | Nintendo Switch | `01006F301AE9C000` | PlayFab TitleId `DB8C6` (profile, user data, friends, Xbox Live linking, CloudScript rooms, PlayFab Party relay) |
@@ -23,7 +24,7 @@ OpenPak's PlayFab Server.
 
 | Network | Reached through |
 | --- | --- |
-| Nintendo Switch | nx-baas forwards `94845.playfabapi.com`, `20ca2.playfabapi.com`, `b980a380.minecraft.playfabapi.com`, `d36d.playfabapi.com`, and `db8c6.playfabapi.com` when `NX_PLAYFAB_URL` is set |
+| Nintendo Switch | nx-baas forwards `94845.playfabapi.com`, `20ca2.playfabapi.com`, `b980a380.minecraft.playfabapi.com`, `83156.playfabapi.com`, `511ee.playfabapi.com`, `d36d.playfabapi.com`, and `db8c6.playfabapi.com` when `NX_PLAYFAB_URL` is set |
 
 ## What it serves
 
