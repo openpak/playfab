@@ -79,6 +79,18 @@ CREATE TABLE IF NOT EXISTS playfab_friends (
   friend_playfab_id text NOT NULL,
   added_at          timestamptz NOT NULL,
   PRIMARY KEY (title_id, account_id, friend_playfab_id)
+);
+CREATE TABLE IF NOT EXISTS playfab_entity_files (
+  title_id        text NOT NULL,
+  account_id      text NOT NULL,
+  entity_id       text NOT NULL,
+  file_name       text NOT NULL,
+  content         bytea NOT NULL,
+  staged          boolean NOT NULL DEFAULT false,
+  profile_version integer NOT NULL DEFAULT 1,
+  checksum        text NOT NULL DEFAULT '',
+  updated_at      timestamptz NOT NULL,
+  PRIMARY KEY (title_id, account_id, file_name)
 );`
 
 // openStore connects (small pool), creates the schema, imports playfab.json from importDir

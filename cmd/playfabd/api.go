@@ -14,6 +14,8 @@ import (
 
 	"openpak/playfab/internal/party"
 	"openpak/playfab/internal/routing"
+
+	emit "github.com/openpak/rewards-emit"
 )
 
 const maxBody = 32 << 10
@@ -36,6 +38,7 @@ type server struct {
 	routing       *routing.Client                                            // nil or no URL: federation off, home only
 	titles        map[string]titleConfig                                     // lowercase host -> title; defaultTitles()
 	rewards       map[string]*rewardsTitle                                   // uppercase PlayFab TitleId -> opt-in Rewards wallet
+	rw            *emit.Client                                               // optional Rewards event emitter
 	verifySession func(token, title string, now time.Time) (credential, error) // optional test override; nil uses s.verify
 }
 
@@ -126,6 +129,10 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 	if !ok {
 		unavailable(rec)
+		return
+	}
+	if strings.HasPrefix(cleanPath, "/File/Blob/") {
+		s.fileBlobHandler(rec, r, cfg, strings.TrimPrefix(cleanPath, "/File/Blob/"))
 		return
 	}
 	if r.Method != http.MethodPost {
@@ -222,6 +229,16 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.lobbyLeaveOrRemove(rec, r, cfg)
 	case "/Lobby/InviteToLobby", "/Lobby/SubscribeToLobbyResource", "/Lobby/UnsubscribeFromLobbyResource", "/PubSub/ExtendConnectionLifetime":
 		s.lobbyNoopOK(rec, r, cfg)
+	case "/File/GetFiles":
+		s.fileGetFiles(rec, r, cfg)
+	case "/File/InitiateFileUploads":
+		s.fileInitiateUploads(rec, r, cfg)
+	case "/File/FinalizeFileUploads":
+		s.fileFinalizeUploads(rec, r, cfg)
+	case "/File/AbortFileUploads":
+		s.fileAbortUploads(rec, r, cfg)
+	case "/File/DeleteFiles":
+		s.fileDeleteFiles(rec, r, cfg)
 	default:
 		unavailable(rec)
 	}
@@ -230,12 +247,15 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func logOperation(path string) string {
 	// SDK routes are two short ASCII identifiers. Everything else may contain
 	// an identifier or credential and is deliberately not logged.
+	if strings.HasPrefix(path, "/File/Blob/") {
+		return "/File/Blob"
+	}
 	parts := strings.Split(path, "/")
 	if len(parts) != 3 {
 		return "unsupported"
 	}
 	switch parts[1] {
-	case "Client", "Authentication", "MultiplayerServer", "Lobby", "Match", "Party", "CloudScript", "Data", "Profile", "Event", "Events", "Catalog", "PubSub":
+	case "Client", "Authentication", "MultiplayerServer", "Lobby", "Match", "Party", "CloudScript", "Data", "Profile", "Event", "Events", "Catalog", "PubSub", "File":
 	default:
 		return "unsupported"
 	}

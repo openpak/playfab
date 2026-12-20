@@ -9,6 +9,7 @@ import "context"
 func (s *store) erase(ctx context.Context, account string) (int, error) {
 	total := 0
 	for _, q := range []string{
+		`DELETE FROM playfab_entity_files WHERE lower(account_id) = lower($1)`,
 		`DELETE FROM playfab_platform_links WHERE lower(account_id) = lower($1)`,
 		`DELETE FROM playfab_user_data WHERE lower(account_id) = lower($1)`,
 		`DELETE FROM playfab_friends WHERE lower(account_id) = lower($1)`,

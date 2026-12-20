@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Minecraft Dungeons Switch (`v1.17.0.0`, `01006C100EC08000`, `C839E`): register `c839e.playfabapi.com` in `defaultTitles()` and implement PlayFab Entity Files (`/File/GetFiles`, `/File/InitiateFileUploads`, `/File/FinalizeFileUploads`, `/File/AbortFileUploads`, `/File/DeleteFiles`, plus HMAC-signed `/File/Blob/{token}` upload/download backed by Postgres `playfab_entity_files`, covered by account erasure) for cross-platform cloud hero saves (`openpak/prds#638`).
 - Minecraft Dungeons II Switch (`v1.2.2.0`, `0100A7C01B792000`, `83156` / staging `511EE`): register `83156.playfabapi.com` and `511ee.playfabapi.com` in `defaultTitles()` and serve `/MultiplayerServer/ListQosServersForTitle` (`openpak/prds#632`).
 - Minecraft Bedrock Switch (`v1.26.71`, `0100D71004694000`, `20CA2`): register `b980a380.minecraft.playfabapi.com` alongside `20ca2.playfabapi.com`, support `master_player_account` entity tokens in `/Authentication/GetEntityToken`, add `LoginWithCustomID`, `GetTitlePublicKey`, `GetUserPublisherData`/`UpdateUserPublisherData`, `WritePlayerEvent`, PlayFab Economy/Catalog v2 (`/Catalog/*`), PlayFab Multiplayer Lobby SDK (`/Lobby/*`, `/PubSub/ExtendConnectionLifetime`), and `POST /internal/v1/entity/verify` on the internal listener (`:22651`) for `openpak/minecraft-bedrock`.
 - Register Grounded (`DB8C6`, Switch application `01006F301AE9C000`, `db8c6.playfabapi.com`) in `defaultTitles()` and accept older SDK `"Token"` alongside `"IdentityToken"` on `/Client/LoginWithNintendoServiceAccount`.

@@ -29,6 +29,9 @@ const (
 	groundedTitle                = "DB8C6"
 	groundedApplication          = "01006f301ae9c000"
 	groundedHost                 = "db8c6.playfabapi.com"
+	dungeons1Title               = "C839E"
+	dungeons1Application         = "01006c100ec08000"
+	dungeons1Host                = "c839e.playfabapi.com"
 	dungeons2Title               = "83156"
 	dungeons2StagingTitle        = "511EE"
 	dungeons2Application         = "0100a7c01b792000"
@@ -54,6 +57,7 @@ func defaultTitles() map[string]titleConfig {
 		coreKeeperHost:        {Title: coreKeeperTitle, Application: coreKeeperApplication, Host: coreKeeperHost},
 		superAnimalRoyaleHost: {Title: superAnimalRoyaleTitle, Application: superAnimalRoyaleApplication, Host: superAnimalRoyaleHost},
 		groundedHost:          {Title: groundedTitle, Application: groundedApplication, Host: groundedHost},
+		dungeons1Host:         {Title: dungeons1Title, Application: dungeons1Application, Host: dungeons1Host},
 		dungeons2Host:         {Title: dungeons2Title, Application: dungeons2Application, Host: dungeons2Host},
 		dungeons2StagingHost:  {Title: dungeons2StagingTitle, Application: dungeons2Application, Host: dungeons2StagingHost},
 	}

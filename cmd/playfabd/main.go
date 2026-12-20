@@ -139,14 +139,17 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	rw := emit.FromEnv("playfab")
-	if rw.Enabled() && s.party != nil {
+	if rw.Enabled() {
+		s.rw = rw
 		defer func() {
 			flushCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
 			rw.Close(flushCtx)
 		}()
-		s.startPartyRewardsWatcher(ctx, rw)
-		log.Printf("[playfab] Party session rewards watcher enabled")
+		if s.party != nil {
+			s.startPartyRewardsWatcher(ctx, rw)
+			log.Printf("[playfab] Party session rewards watcher enabled")
+		}
 	}
 	select {
 	case <-ctx.Done():
