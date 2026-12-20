@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -31,6 +33,8 @@ type server struct {
 	rooms         *gameRoomStore
 	lobbiesOnce   sync.Once
 	lobbies       *lobbyStore
+	pubsubOnce    sync.Once
+	pubsub        *pubsubHub
 	roomcodesOnce sync.Once
 	roomcodes     *roomcodeStore
 	pubKeyOnce    sync.Once
@@ -128,6 +132,23 @@ type responseStatus struct {
 
 func (w *responseStatus) WriteHeader(code int) { w.code = code; w.ResponseWriter.WriteHeader(code) }
 
+func (w *responseStatus) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (w *responseStatus) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	h, ok := w.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, errors.New("responseStatus: underlying ResponseWriter is not a Hijacker")
+	}
+	w.code = http.StatusSwitchingProtocols
+	return h.Hijack()
+}
+
+func (w *responseStatus) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rec := &responseStatus{w, 200}
 	// Normalize duplicate leading slashes (UE5 PlayFab SDK sends //Client/LoginWithNintendoServiceAccount).
@@ -150,6 +171,14 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.HasPrefix(cleanPath, "/File/Blob/") {
 		s.fileBlobHandler(rec, r, cfg, strings.TrimPrefix(cleanPath, "/File/Blob/"))
+		return
+	}
+	if strings.EqualFold(cleanPath, "/pubsub/negotiate") {
+		s.handlePubSubNegotiate(rec, r, cfg)
+		return
+	}
+	if strings.EqualFold(cleanPath, "/pubsub") {
+		s.handlePubSubWS(rec, r, cfg)
 		return
 	}
 	if r.Method != http.MethodPost {
@@ -258,7 +287,13 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.lobbyJoin(rec, r, cfg)
 	case "/Lobby/LeaveLobby", "/Lobby/LeaveLobbyAsServer", "/Lobby/RemoveMember":
 		s.lobbyLeaveOrRemove(rec, r, cfg)
-	case "/Lobby/InviteToLobby", "/Lobby/SubscribeToLobbyResource", "/Lobby/UnsubscribeFromLobbyResource", "/PubSub/ExtendConnectionLifetime":
+	case "/Lobby/InviteToLobby":
+		s.lobbyInvite(rec, r, cfg)
+	case "/Lobby/SubscribeToLobbyResource":
+		s.lobbySubscribeResource(rec, r, cfg)
+	case "/Lobby/UnsubscribeFromLobbyResource":
+		s.lobbyUnsubscribeResource(rec, r, cfg)
+	case "/PubSub/ExtendConnectionLifetime":
 		s.lobbyNoopOK(rec, r, cfg)
 	case "/File/GetFiles":
 		s.fileGetFiles(rec, r, cfg)
@@ -284,6 +319,12 @@ func logOperation(path string) string {
 	// an identifier or credential and is deliberately not logged.
 	if strings.HasPrefix(path, "/File/Blob/") {
 		return "/File/Blob"
+	}
+	if strings.EqualFold(path, "/pubsub/negotiate") {
+		return "/pubsub/negotiate"
+	}
+	if strings.EqualFold(path, "/pubsub") {
+		return "/pubsub"
 	}
 	parts := strings.Split(path, "/")
 	if len(parts) != 3 {

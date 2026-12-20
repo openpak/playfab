@@ -85,6 +85,13 @@ func (s *server) titlePublicKey() (string, string, error) {
 	return s.pubKeyB64, s.pubKeyMod, s.pubKeyErr
 }
 
+func (s *server) verifyEntityToken(tok, title string, now time.Time) (credential, error) {
+	if s.verifySession != nil {
+		return s.verifySession(tok, title, now)
+	}
+	return s.verify(tok, entityAudience, title, now)
+}
+
 // requireEntity verifies an X-EntityToken header (title_player_account or master_player_account).
 func (s *server) requireEntity(w http.ResponseWriter, r *http.Request, cfg titleConfig) (credential, bool) {
 	tokens := r.Header.Values("X-EntityToken")
@@ -92,7 +99,7 @@ func (s *server) requireEntity(w http.ResponseWriter, r *http.Request, cfg title
 		failure(w, 401, "NotAuthenticated", 1074, "An entity token is required.")
 		return credential{}, false
 	}
-	c, err := s.verify(tokens[0], entityAudience, cfg.Title, s.now().UTC())
+	c, err := s.verifyEntityToken(tokens[0], cfg.Title, s.now().UTC())
 	if err != nil {
 		failure(w, 401, "NotAuthenticated", 1074, "Credential is invalid or expired.")
 		return credential{}, false
@@ -560,23 +567,24 @@ func (s *server) lobbyJoin(w http.ResponseWriter, r *http.Request, cfg titleConf
 		return
 	}
 	var in struct {
-		LobbyID          string            `json:"LobbyId"`
-		ConnectionString string            `json:"ConnectionString"`
-		MemberEntity     *entityKey        `json:"MemberEntity"`
-		MemberData       map[string]string `json:"MemberData"`
+		LobbyID                string            `json:"LobbyId"`
+		ConnectionString       string            `json:"ConnectionString"`
+		MemberEntity           *entityKey        `json:"MemberEntity"`
+		MemberData             map[string]string `json:"MemberData"`
+		PubSubConnectionHandle string            `json:"PubSubConnectionHandle"`
 	}
 	if !decodeBody(w, r, &in) {
 		return
 	}
 	ls := s.lobbiesStore()
 	ls.mu.Lock()
-	defer ls.mu.Unlock()
 	key := cfg.Title + ":" + strings.TrimSpace(in.LobbyID)
 	if in.LobbyID == "" && in.ConnectionString != "" {
 		key = ls.byConn[in.ConnectionString]
 	}
 	rec := ls.lobbies[key]
 	if rec == nil {
+		ls.mu.Unlock()
 		failure(w, 404, "LobbyNotFound", 4001, "Lobby not found.")
 		return
 	}
@@ -585,23 +593,51 @@ func (s *server) lobbyJoin(w http.ResponseWriter, r *http.Request, cfg titleConf
 		me = *in.MemberEntity
 	}
 	found := false
+	var mergedMember lobbyMember
 	for i := range rec.Members {
 		if strings.EqualFold(rec.Members[i].MemberEntity.ID, me.ID) {
 			rec.Members[i].MemberData = mergeStringMap(rec.Members[i].MemberData, in.MemberData)
+			if in.PubSubConnectionHandle != "" {
+				rec.Members[i].PubSubConnID = in.PubSubConnectionHandle
+			}
+			mergedMember = rec.Members[i]
 			found = true
 			break
 		}
 	}
 	if !found {
 		if len(rec.Members) >= rec.MaxPlayers {
+			ls.mu.Unlock()
 			failure(w, 400, "LobbyFull", 4002, "Lobby is full.")
 			return
 		}
-		rec.Members = append(rec.Members, lobbyMember{MemberEntity: me, MemberData: cloneStringMap(in.MemberData)})
+		mergedMember = lobbyMember{
+			MemberEntity: me,
+			MemberData:   cloneStringMap(in.MemberData),
+			PubSubConnID: in.PubSubConnectionHandle,
+		}
+		rec.Members = append(rec.Members, mergedMember)
 	}
 	rec.ChangeNumber++
+	changeNum := rec.ChangeNumber
+	lobbyID := rec.LobbyID
 	rec.UpdatedAt = s.now().UTC()
-	success(w, map[string]any{"LobbyId": rec.LobbyID})
+	ls.mu.Unlock()
+
+	memberPatch := map[string]any{
+		"memberEntity": mergedMember.MemberEntity,
+	}
+	if len(mergedMember.MemberData) > 0 {
+		memberPatch["memberData"] = mergedMember.MemberData
+	}
+	if mergedMember.PubSubConnID != "" {
+		memberPatch["pubSubConnectionHandle"] = mergedMember.PubSubConnID
+	}
+	s.pubsubStore().publishLobbyChange(cfg.Title, lobbyID, map[string]any{
+		"changeNumber":  changeNum,
+		"memberToMerge": memberPatch,
+	})
+	success(w, map[string]any{"LobbyId": lobbyID})
 }
 
 func (s *server) lobbyUpdate(w http.ResponseWriter, r *http.Request, cfg titleConfig) {
@@ -610,38 +646,67 @@ func (s *server) lobbyUpdate(w http.ResponseWriter, r *http.Request, cfg titleCo
 		return
 	}
 	var in struct {
-		LobbyID        string             `json:"LobbyId"`
-		AccessPolicy   string             `json:"AccessPolicy"`
-		MaxPlayers     int                `json:"MaxPlayers"`
-		MembershipLock string             `json:"MembershipLock"`
-		LobbyData      map[string]*string `json:"LobbyData"`
-		SearchData     map[string]*string `json:"SearchData"`
-		MemberEntity   *entityKey         `json:"MemberEntity"`
-		MemberData     map[string]*string `json:"MemberData"`
+		LobbyID                string             `json:"LobbyId"`
+		Owner                  *entityKey         `json:"Owner"`
+		AccessPolicy           string             `json:"AccessPolicy"`
+		MaxPlayers             int                `json:"MaxPlayers"`
+		MembershipLock         string             `json:"MembershipLock"`
+		LobbyData              map[string]*string `json:"LobbyData"`
+		LobbyDataToDelete      []string           `json:"LobbyDataToDelete"`
+		SearchData             map[string]*string `json:"SearchData"`
+		SearchDataToDelete     []string           `json:"SearchDataToDelete"`
+		MemberEntity           *entityKey         `json:"MemberEntity"`
+		MemberData             map[string]*string `json:"MemberData"`
+		MemberDataToDelete     []string           `json:"MemberDataToDelete"`
+		PubSubConnectionHandle string             `json:"PubSubConnectionHandle"`
 	}
 	if !decodeBody(w, r, &in) {
 		return
 	}
 	ls := s.lobbiesStore()
 	ls.mu.Lock()
-	defer ls.mu.Unlock()
 	rec := ls.lobbies[cfg.Title+":"+strings.TrimSpace(in.LobbyID)]
 	if rec == nil {
+		ls.mu.Unlock()
 		failure(w, 404, "LobbyNotFound", 4001, "Lobby not found.")
 		return
 	}
+	change := map[string]any{}
+	if in.Owner != nil && in.Owner.ID != "" {
+		rec.Owner = *in.Owner
+		change["owner"] = rec.Owner
+	}
 	if in.AccessPolicy != "" {
 		rec.AccessPolicy = in.AccessPolicy
+		change["accessPolicy"] = rec.AccessPolicy
 	}
 	if in.MaxPlayers > 0 && in.MaxPlayers <= 128 {
 		rec.MaxPlayers = in.MaxPlayers
+		change["maxPlayers"] = rec.MaxPlayers
 	}
 	if in.MembershipLock != "" {
 		rec.MembershipLock = in.MembershipLock
+		change["membershipLock"] = rec.MembershipLock
 	}
-	applyPatchMap(rec.LobbyData, in.LobbyData)
-	applyPatchMap(rec.SearchData, in.SearchData)
-	if len(in.MemberData) > 0 {
+	if len(in.LobbyData) > 0 || len(in.LobbyDataToDelete) > 0 {
+		added, deleted := applyPatchAndDiff(rec.LobbyData, in.LobbyData, in.LobbyDataToDelete)
+		if len(added) > 0 {
+			change["lobbyData"] = added
+		}
+		if len(deleted) > 0 {
+			change["lobbyDataToDelete"] = deleted
+		}
+	}
+	if len(in.SearchData) > 0 || len(in.SearchDataToDelete) > 0 {
+		added, deleted := applyPatchAndDiff(rec.SearchData, in.SearchData, in.SearchDataToDelete)
+		if len(added) > 0 {
+			change["searchData"] = added
+		}
+		if len(deleted) > 0 {
+			change["searchDataToDelete"] = deleted
+		}
+	}
+	if len(in.MemberData) > 0 || len(in.MemberDataToDelete) > 0 || in.PubSubConnectionHandle != "" {
 		targetID := c.EntityID
 		if in.MemberEntity != nil && in.MemberEntity.ID != "" {
 			targetID = in.MemberEntity.ID
@@ -651,13 +716,32 @@ func (s *server) lobbyUpdate(w http.ResponseWriter, r *http.Request, cfg titleCo
 				if rec.Members[i].MemberData == nil {
 					rec.Members[i].MemberData = map[string]string{}
 				}
-				applyPatchMap(rec.Members[i].MemberData, in.MemberData)
+				mAdded, mDeleted := applyPatchAndDiff(rec.Members[i].MemberData, in.MemberData, in.MemberDataToDelete)
+				if in.PubSubConnectionHandle != "" {
+					rec.Members[i].PubSubConnID = in.PubSubConnectionHandle
+				}
+				mp := map[string]any{"memberEntity": rec.Members[i].MemberEntity}
+				if len(mAdded) > 0 {
+					mp["memberData"] = mAdded
+				}
+				if len(mDeleted) > 0 {
+					mp["memberDataToDelete"] = mDeleted
+				}
+				if in.PubSubConnectionHandle != "" {
+					mp["pubSubConnectionHandle"] = in.PubSubConnectionHandle
+				}
+				change["memberToMerge"] = mp
 				break
 			}
 		}
 	}
 	rec.ChangeNumber++
+	change["changeNumber"] = rec.ChangeNumber
+	lobbyID := rec.LobbyID
 	rec.UpdatedAt = s.now().UTC()
+	ls.mu.Unlock()
+
+	s.pubsubStore().publishLobbyChange(cfg.Title, lobbyID, change)
 	success(w, map[string]any{})
 }
 
@@ -674,33 +758,60 @@ func (s *server) lobbyLeaveOrRemove(w http.ResponseWriter, r *http.Request, cfg 
 		return
 	}
 	targetID := c.EntityID
+	targetType := c.entityType()
 	if in.MemberEntity != nil && in.MemberEntity.ID != "" {
 		targetID = in.MemberEntity.ID
+		if in.MemberEntity.Type != "" {
+			targetType = in.MemberEntity.Type
+		}
 	}
 	ls := s.lobbiesStore()
 	ls.mu.Lock()
-	defer ls.mu.Unlock()
 	key := cfg.Title + ":" + strings.TrimSpace(in.LobbyID)
 	rec := ls.lobbies[key]
 	if rec == nil {
+		ls.mu.Unlock()
 		success(w, map[string]any{})
 		return
 	}
+	removed := entityKey{ID: targetID, Type: targetType}
 	kept := rec.Members[:0]
 	for _, m := range rec.Members {
-		if !strings.EqualFold(m.MemberEntity.ID, targetID) {
-			kept = append(kept, m)
+		if strings.EqualFold(m.MemberEntity.ID, targetID) {
+			removed = m.MemberEntity
+			continue
 		}
+		kept = append(kept, m)
 	}
 	rec.Members = kept
+	lobbyID := rec.LobbyID
+	deletedLobby := false
+	var change map[string]any
 	if len(rec.Members) == 0 {
 		delete(ls.byConn, rec.ConnectionString)
 		delete(ls.lobbies, key)
+		deletedLobby = true
 	} else {
+		ownerChanged := false
 		if strings.EqualFold(rec.Owner.ID, targetID) {
 			rec.Owner = rec.Members[0].MemberEntity
+			ownerChanged = true
 		}
 		rec.ChangeNumber++
+		change = map[string]any{
+			"changeNumber":   rec.ChangeNumber,
+			"memberToDelete": removed,
+		}
+		if ownerChanged {
+			change["owner"] = rec.Owner
+		}
+	}
+	ls.mu.Unlock()
+
+	if deletedLobby {
+		s.pubsubStore().publishLobbyDeleted(cfg.Title, lobbyID)
+	} else if change != nil {
+		s.pubsubStore().publishLobbyChange(cfg.Title, lobbyID, change)
 	}
 	success(w, map[string]any{})
 }
@@ -718,11 +829,16 @@ func (s *server) lobbyDelete(w http.ResponseWriter, r *http.Request, cfg titleCo
 	ls := s.lobbiesStore()
 	ls.mu.Lock()
 	key := cfg.Title + ":" + strings.TrimSpace(in.LobbyID)
+	var lobbyID string
 	if rec := ls.lobbies[key]; rec != nil {
+		lobbyID = rec.LobbyID
 		delete(ls.byConn, rec.ConnectionString)
 		delete(ls.lobbies, key)
 	}
 	ls.mu.Unlock()
+	if lobbyID != "" {
+		s.pubsubStore().publishLobbyDeleted(cfg.Title, lobbyID)
+	}
 	success(w, map[string]any{})
 }
 
@@ -827,6 +943,28 @@ func applyPatchMap(dst map[string]string, patch map[string]*string) {
 			dst[k] = *v
 		}
 	}
+}
+
+func applyPatchAndDiff(dst map[string]string, patch map[string]*string, explicitDel []string) (map[string]string, []string) {
+	added := make(map[string]string)
+	var deleted []string
+	if dst == nil {
+		return added, deleted
+	}
+	for k, v := range patch {
+		if v == nil {
+			delete(dst, k)
+			deleted = append(deleted, k)
+		} else {
+			dst[k] = *v
+			added[k] = *v
+		}
+	}
+	for _, k := range explicitDel {
+		delete(dst, k)
+		deleted = append(deleted, k)
+	}
+	return added, deleted
 }
 
 func pID(s *server, title, accountID string, master bool) string {
