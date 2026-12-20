@@ -17,6 +17,7 @@ import (
 var partySessionMetrics = map[string]string{
 	"DB8C6": "game_sessions.grounded",
 	"94845": "game_sessions.core-keeper",
+	"A0C71": "game_sessions.doom-plus-doom-ii",
 }
 
 // isNumericSearchHandle reports whether a room's SearchHandleId is a decimal

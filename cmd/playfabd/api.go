@@ -31,6 +31,8 @@ type server struct {
 	rooms         *gameRoomStore
 	lobbiesOnce   sync.Once
 	lobbies       *lobbyStore
+	roomcodesOnce sync.Once
+	roomcodes     *roomcodeStore
 	pubKeyOnce    sync.Once
 	pubKeyB64     string
 	pubKeyMod     string
@@ -202,8 +204,14 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.addFriend(rec, r, cfg)
 	case "/Client/RemoveFriend":
 		s.removeFriend(rec, r, cfg)
+	case "/Client/SetFriendTags":
+		s.setFriendTags(rec, r, cfg)
+	case "/Client/ReportPlayer":
+		s.reportPlayer(rec, r, cfg)
 	case "/Client/ExecuteCloudScript":
 		s.executeCloudScript(rec, r, cfg)
+	case "/CloudScript/ExecuteFunction":
+		s.executeFunction(rec, r, cfg)
 	case "/Client/GetUserInventory":
 		s.getUserInventory(rec, r, cfg)
 	case "/Client/GetCatalogItems":

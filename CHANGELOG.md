@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- DOOM + DOOM II Switch (`v1.0.6`, `01008CB01E52E000`, `A0C71`, `openpak/prds#656`): register `a0c71.playfabapi.com` in `defaultTitles()`, implement `/CloudScript/ExecuteFunction` (`PushRoomcodeItem`, `GetRoomcode`, `DeleteRoomcodeItem`), `/Client/SetFriendTags`, and `/Client/ReportPlayer`, and map `A0C71` PlayFab Party sessions to `game_sessions.doom-plus-doom-ii` in `partySessionMetrics`.
 - Populate `InfoResultPayload.UserInventory` and `UserVirtualCurrency` inline on `POST /Client/LoginWithNintendoServiceAccount` when requested via `InfoRequestParameters` for `PLAYFAB_REWARDS_TITLES` (failing open to empty defaults if Rewards is unreachable) (`openpak/prds#654`).
 - Minecraft Legends Switch (`v1.18.19068.0`, `01007C6012CC8000`, `1401D`): register `1401d.playfabapi.com` in `defaultTitles()` and implement `/Client/LinkNintendoServiceAccount`, `/Client/UnlinkNintendoServiceAccount`, `/Client/AttributeInstall`, and `/Event/GetTelemetryIngestionConfig` (`openpak/prds#648`).
 - Minecraft Dungeons Switch (`v1.17.0.0`, `01006C100EC08000`, `C839E`): register `c839e.playfabapi.com` in `defaultTitles()` and implement PlayFab Entity Files (`/File/GetFiles`, `/File/InitiateFileUploads`, `/File/FinalizeFileUploads`, `/File/AbortFileUploads`, `/File/DeleteFiles`, plus HMAC-signed `/File/Blob/{token}` upload/download backed by Postgres `playfab_entity_files`, covered by account erasure) for cross-platform cloud hero saves (`openpak/prds#638`).
