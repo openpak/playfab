@@ -55,6 +55,12 @@ func TestDoomLoginRoomcodeLobbyAndPartyRewards(t *testing.T) {
 	entHdr := map[string]string{"X-EntityToken": login.EntityToken.EntityToken}
 	sesHdr := map[string]string{"X-Authentication": login.SessionTicket}
 
+	// 1b. GetTitleData returns CuratedCollectionID for DOOM + DOOM II Mods
+	w = callHost(s, doomHost, "/Client/GetTitleData", `{"Keys":["CuratedCollectionID"]}`, sesHdr)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"CuratedCollectionID":"featured"`) {
+		t.Fatalf("GetTitleData CuratedCollectionID failed: %d %s", w.Code, w.Body.String())
+	}
+
 	// 2. CreateLobby
 	w = callHost(s, doomHost, "/Lobby/CreateLobby",
 		`{"AccessPolicy":"Public","MaxPlayers":16,"Owner":{"Id":"`+login.EntityToken.Entity.ID+`","Type":"title_player_account"},"LobbyData":{"kMaxPlayers":"16"},"SearchData":{"string_key2":"doom"}}`,
