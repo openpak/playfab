@@ -130,3 +130,35 @@ func TestDoomLoginRoomcodeLobbyAndPartyRewards(t *testing.T) {
 		}
 	}
 }
+
+func TestDoomExecuteFunctionPfRoomCode(t *testing.T) {
+	s := &server{
+		now:    time.Now,
+		titles: defaultTitles(),
+		verifySession: func(_, title string, _ time.Time) (credential, error) {
+			return credential{Subject: "PF1", EntityID: "ENT1", EntityType: "title_player_account", TitleID: title, AccountID: "acc-1", Audience: entityAudience}, nil
+		},
+	}
+	entHdr := map[string]string{"X-EntityToken": "tok"}
+	w := callHost(s, doomHost, "/CloudScript/ExecuteFunction",
+		`{"FunctionName":"PushRoomcodeItem","FunctionParameter":{"roomcode":"bdf6","connectionString":"conn-abc"}}`, entHdr)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"BDF6"`) {
+		t.Fatalf("PushRoomcodeItem: %d %s", w.Code, w.Body.String())
+	}
+	// DOOM + DOOM II sends pfRoomCode to GetRoomcode and DeleteRoomcodeItem.
+	w = callHost(s, doomHost, "/CloudScript/ExecuteFunction",
+		`{"FunctionName":"GetRoomcode","FunctionParameter":{"pfRoomCode":"bdf6"}}`, entHdr)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"conn-abc"`) {
+		t.Fatalf("GetRoomcode(pfRoomCode): %d %s", w.Code, w.Body.String())
+	}
+	w = callHost(s, doomHost, "/CloudScript/ExecuteFunction",
+		`{"FunctionName":"DeleteRoomcodeItem","FunctionParameter":{"pfRoomCode":"BDF6"}}`, entHdr)
+	if w.Code != 200 {
+		t.Fatalf("DeleteRoomcodeItem(pfRoomCode): %d %s", w.Code, w.Body.String())
+	}
+	w = callHost(s, doomHost, "/CloudScript/ExecuteFunction",
+		`{"FunctionName":"GetRoomcode","FunctionParameter":{"pfRoomCode":"BDF6"}}`, entHdr)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"FunctionResult":null`) {
+		t.Fatalf("GetRoomcode after delete: %d %s", w.Code, w.Body.String())
+	}
+}

@@ -128,9 +128,15 @@ func (s *server) executeFunction(w http.ResponseWriter, r *http.Request, cfg tit
 	rs := s.roomcodeStore()
 
 	var result any
+	roomCodeParam := func() string {
+		if v := stringField(in.FunctionParameter, "pfRoomCode"); v != "" {
+			return v
+		}
+		return stringField(in.FunctionParameter, "roomcode")
+	}
 	switch fn {
 	case "PushRoomcodeItem":
-		code := stringField(in.FunctionParameter, "roomcode")
+		code := roomCodeParam()
 		connStr := stringField(in.FunctionParameter, "connectionString")
 		if connStr == "" {
 			failure(w, 400, "InvalidParams", 1000, "connectionString is required.")
@@ -138,14 +144,14 @@ func (s *server) executeFunction(w http.ResponseWriter, r *http.Request, cfg tit
 		}
 		result = rs.put(cfg.Title, code, connStr, now)
 	case "GetRoomcode":
-		code := stringField(in.FunctionParameter, "roomcode")
+		code := roomCodeParam()
 		if connStr, ok := rs.get(cfg.Title, code); ok {
 			result = connStr
 		} else {
 			result = nil
 		}
 	case "DeleteRoomcodeItem":
-		code := stringField(in.FunctionParameter, "roomcode")
+		code := roomCodeParam()
 		rs.del(cfg.Title, code)
 		result = true
 	default:
