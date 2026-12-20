@@ -110,9 +110,11 @@ func (w *responseStatus) WriteHeader(code int) { w.code = code; w.ResponseWriter
 
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rec := &responseStatus{w, 200}
+	// Normalize duplicate leading slashes (UE5 PlayFab SDK sends //Client/LoginWithNintendoServiceAccount).
+	cleanPath := "/" + strings.TrimLeft(r.URL.Path, "/")
 	// Never record headers, bodies, queries, or arbitrary path values. The next
 	// unsupported SDK call is observable by its fixed API family/operation only.
-	op := logOperation(r.URL.Path)
+	op := logOperation(cleanPath)
 	host, _, _ := strings.Cut(r.Host, ":")
 	cfg, ok := s.titles[strings.ToLower(host)]
 	defer func() {
@@ -131,7 +133,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		failure(rec, 405, "InvalidParams", 1000, "Use POST.")
 		return
 	}
-	switch r.URL.Path {
+	switch cleanPath {
 	case "/Client/LoginWithNintendoServiceAccount":
 		s.login(rec, r, cfg)
 	case "/Client/LoginWithXbox":

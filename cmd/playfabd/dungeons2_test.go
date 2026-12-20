@@ -17,11 +17,11 @@ func TestMinecraftDungeons2LoginQosAndEntityVerify(t *testing.T) {
 	defer qos.conn.Close()
 	s.qos = qos
 
-	// 1. Login on 83156.playfabapi.com with Nintendo Service Account.
+	// 1. Login on 83156.playfabapi.com with Nintendo Service Account (including UE5 double-slash prefix).
 	loginBody := `{"TitleId":"83156","IdentityToken":"tok-mcd2","CreateAccount":true}`
-	rec := callHost(s, dungeons2Host, "/Client/LoginWithNintendoServiceAccount", loginBody, nil)
+	rec := callHost(s, dungeons2Host, "//Client/LoginWithNintendoServiceAccount", loginBody, nil)
 	if rec.Code != 200 {
-		t.Fatalf("mcd2 login: %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("mcd2 login (double slash): %d %s", rec.Code, rec.Body.String())
 	}
 	var lr struct {
 		Data loginResult `json:"data"`
