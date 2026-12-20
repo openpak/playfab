@@ -321,11 +321,13 @@ func (s *server) fileFinalizeUploads(w http.ResponseWriter, r *http.Request, cfg
 		}
 	}
 	if cfg.Title == dungeons1Title && s.rw != nil && s.rw.Enabled() && c.AccountID != "" && len(in.FileNames) > 0 {
+		evID := fmt.Sprintf("mcd1:cloud:%s:%d", c.AccountID, ver)
 		s.rw.Event(emit.Event{
-			ID:      fmt.Sprintf("mcd1:cloud:%s:%d", c.AccountID, ver),
+			ID:      evID,
 			Account: c.AccountID,
 			Metric:  "mcd1_cloud_uploads",
 			Delta:   1,
+			Keys:    []string{evID},
 		})
 	}
 	success(w, map[string]any{
