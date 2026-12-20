@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/rand"
 	"crypto/sha1"
 	"encoding/base64"
@@ -39,6 +40,7 @@ type pubsubSession struct {
 	title      string
 	entityID   string
 	entityType string
+	useMsgPack bool
 	ws         *wsConn
 	topics     map[string]struct{}
 	closed     chan struct{}
@@ -46,8 +48,8 @@ type pubsubSession struct {
 
 type pubsubHub struct {
 	mu       sync.RWMutex
-	pending  map[string]pubsubPendingConn // connToken/connID -> metadata
-	sessions map[string]*pubsubSession    // connectionHandle -> session
+	pending  map[string]pubsubPendingConn         // connToken/connID -> metadata
+	sessions map[string]*pubsubSession            // connectionHandle -> session
 	byTopic  map[string]map[string]*pubsubSession // topic -> handle -> session
 }
 
@@ -115,13 +117,14 @@ func (h *pubsubHub) takePending(id string) (pubsubPendingConn, bool) {
 	return m, ok
 }
 
-func (h *pubsubHub) startOrRecover(oldHandle string, title, entityID, entityType string, ws *wsConn) (*pubsubSession, []string) {
+func (h *pubsubHub) startOrRecover(oldHandle string, title, entityID, entityType string, useMsgPack bool, ws *wsConn) (*pubsubSession, []string) {
 	handle := "openpak-ps-" + randomHexID(16)
 	sess := &pubsubSession{
 		handle:     handle,
 		title:      title,
 		entityID:   entityID,
 		entityType: entityType,
+		useMsgPack: useMsgPack,
 		ws:         ws,
 		topics:     make(map[string]struct{}),
 		closed:     make(chan struct{}),
@@ -235,11 +238,20 @@ func (h *pubsubHub) clearTopic(topic string) []*pubsubSession {
 	return out
 }
 
-func (sess *pubsubSession) sendSignalR(v any) error {
+func (sess *pubsubSession) sendInvocation(target string, arg map[string]any) error {
 	if sess == nil || sess.ws == nil {
 		return nil
 	}
-	raw, err := json.Marshal(v)
+	if sess.useMsgPack {
+		frame := []any{1, map[string]any{}, nil, target, []any{arg}}
+		return sess.ws.writeBinary(encodeSignalRMsgPack(frame))
+	}
+	msg := map[string]any{
+		"type":      1,
+		"target":    target,
+		"arguments": []any{arg},
+	}
+	raw, err := json.Marshal(msg)
 	if err != nil {
 		return err
 	}
@@ -260,21 +272,14 @@ func (sess *pubsubSession) sendSubscriptionChange(entityType, entityID, topic, s
 	if entityID == "" {
 		entityID = sess.entityID
 	}
-	msg := map[string]any{
-		"type":   1,
-		"target": "ReceiveSubscriptionChangeMessage",
-		"arguments": []any{
-			map[string]any{
-				"entityType":        entityType,
-				"entityId":          entityID,
-				"topic":             topic,
-				"status":            status,
-				"unsubscribeReason": reason,
-				"traceId":           newTraceID(),
-			},
-		},
-	}
-	_ = sess.sendSignalR(msg)
+	_ = sess.sendInvocation("ReceiveSubscriptionChangeMessage", map[string]any{
+		"entityType":        entityType,
+		"entityId":          entityID,
+		"topic":             topic,
+		"status":            status,
+		"unsubscribeReason": reason,
+		"traceId":           newTraceID(),
+	})
 }
 
 func (h *pubsubHub) publishPayload(topic string, payload any) {
@@ -288,19 +293,16 @@ func (h *pubsubHub) publishPayload(topic string, payload any) {
 	}
 	b64 := base64.StdEncoding.EncodeToString(raw)
 	traceID := newTraceID()
-	msg := map[string]any{
-		"type":   1,
-		"target": "ReceiveMessage",
-		"arguments": []any{
-			map[string]any{
-				"topic":   topic,
-				"payload": b64,
-				"traceId": traceID,
-			},
-		},
-	}
 	for _, sess := range subs {
-		_ = sess.sendSignalR(msg)
+		var p any = b64
+		if sess.useMsgPack {
+			p = raw
+		}
+		_ = sess.sendInvocation("ReceiveMessage", map[string]any{
+			"topic":   topic,
+			"payload": p,
+			"traceId": traceID,
+		})
 	}
 }
 
@@ -392,8 +394,8 @@ func (s *server) handlePubSubWS(w http.ResponseWriter, r *http.Request, cfg titl
 		}
 	}()
 
-	// 1. SignalR JSON handshake: client sends {"protocol":"json","version":1}\x1e
 	handshakeDone := false
+	useMsgPack := false
 	stopPing := make(chan struct{})
 	defer close(stopPing)
 
@@ -409,33 +411,61 @@ func (s *server) handlePubSubWS(w http.ResponseWriter, r *http.Request, cfg titl
 		if opcode != 0x1 && opcode != 0x2 {
 			continue
 		}
-		// One WebSocket frame may carry multiple \x1e-delimited SignalR messages.
+
+		if !handshakeDone {
+			sep := bytes.IndexByte(payload, signalRRecordSep)
+			if sep < 0 {
+				continue
+			}
+			var hs struct {
+				Protocol string `json:"protocol"`
+				Version  int    `json:"version"`
+			}
+			_ = json.Unmarshal(payload[:sep], &hs)
+			useMsgPack = strings.EqualFold(hs.Protocol, "messagepack")
+			log.Printf("[playfab] pubsub handshake title=%s protocol=%s version=%d", meta.title, hs.Protocol, hs.Version)
+			if err := ws.writeFrame(opcode, []byte("{}\x1e")); err != nil {
+				return
+			}
+			handshakeDone = true
+			go func(mp bool) {
+				ticker := time.NewTicker(pubsubPingInterval)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-stopPing:
+						return
+					case <-ticker.C:
+						var err error
+						if mp {
+							err = ws.writeBinary([]byte{0x02, 0x91, 0x06})
+						} else {
+							err = ws.writeText([]byte(`{"type":6}` + "\x1e"))
+						}
+						if err != nil {
+							return
+						}
+					}
+				}
+			}(useMsgPack)
+			payload = payload[sep+1:]
+			if len(payload) == 0 {
+				continue
+			}
+		}
+
+		if useMsgPack {
+			if !s.handlePubSubMsgPackFrame(hub, ws, &sess, &meta, payload) {
+				return
+			}
+			continue
+		}
+
+		// JSON SignalR protocol: one WebSocket frame may carry multiple \x1e-delimited messages.
 		parts := strings.Split(string(payload), string(signalRRecordSep))
 		for _, part := range parts {
 			part = strings.TrimSpace(part)
 			if part == "" {
-				continue
-			}
-			if !handshakeDone {
-				// Reply with empty JSON object + record separator to confirm protocol.
-				if err := ws.writeText([]byte("{}\x1e")); err != nil {
-					return
-				}
-				handshakeDone = true
-				go func() {
-					ticker := time.NewTicker(pubsubPingInterval)
-					defer ticker.Stop()
-					for {
-						select {
-						case <-stopPing:
-							return
-						case <-ticker.C:
-							if err := ws.writeText([]byte(`{"type":6}` + "\x1e")); err != nil {
-								return
-							}
-						}
-					}
-				}()
 				continue
 			}
 			var frame struct {
@@ -453,7 +483,11 @@ func (s *server) handlePubSubWS(w http.ResponseWriter, r *http.Request, cfg titl
 			case 7: // Close
 				return
 			case 1: // Invocation
-				result := s.dispatchPubSubInvocation(hub, ws, &sess, &meta, frame.Target, frame.Arguments)
+				var argMap map[string]any
+				if len(frame.Arguments) > 0 {
+					_ = json.Unmarshal(frame.Arguments[0], &argMap)
+				}
+				result := s.dispatchPubSubInvocation(hub, ws, &sess, &meta, false, frame.Target, argMap)
 				if frame.InvocationID != "" {
 					reply := map[string]any{
 						"type":         3,
@@ -473,23 +507,73 @@ func (s *server) handlePubSubWS(w http.ResponseWriter, r *http.Request, cfg titl
 	}
 }
 
-func (s *server) dispatchPubSubInvocation(hub *pubsubHub, ws *wsConn, sess **pubsubSession, meta *pubsubPendingConn, target string, args []json.RawMessage) map[string]any {
+func (s *server) handlePubSubMsgPackFrame(hub *pubsubHub, ws *wsConn, sess **pubsubSession, meta *pubsubPendingConn, data []byte) bool {
+	for len(data) > 0 {
+		msgLen, n := binary.Uvarint(data)
+		if n <= 0 || uint64(len(data)-n) < msgLen {
+			return true
+		}
+		body := data[n : n+int(msgLen)]
+		data = data[n+int(msgLen):]
+
+		val, _, err := decodeMsgPack(body)
+		if err != nil {
+			continue
+		}
+		arr, ok := val.([]any)
+		if !ok || len(arr) == 0 {
+			continue
+		}
+		msgType, ok := asInt(arr[0])
+		if !ok {
+			continue
+		}
+		switch msgType {
+		case 6: // Ping
+			_ = ws.writeBinary([]byte{0x02, 0x91, 0x06})
+		case 7: // Close
+			return false
+		case 1: // Invocation: [1, headers, invocationId, target, arguments]
+			if len(arr) < 5 {
+				continue
+			}
+			invID, _ := arr[2].(string)
+			target, _ := arr[3].(string)
+			var argMap map[string]any
+			if args, ok := arr[4].([]any); ok && len(args) > 0 {
+				argMap, _ = args[0].(map[string]any)
+			}
+			result := s.dispatchPubSubInvocation(hub, ws, sess, meta, true, target, argMap)
+			if invID != "" {
+				// Completion with non-void result (kind=3): [3, headers, invocationId, 3, result]
+				completion := []any{3, map[string]any{}, invID, 3, result}
+				if err := ws.writeBinary(encodeSignalRMsgPack(completion)); err != nil {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+func (s *server) dispatchPubSubInvocation(hub *pubsubHub, ws *wsConn, sess **pubsubSession, meta *pubsubPendingConn, useMsgPack bool, target string, arg map[string]any) map[string]any {
 	traceID := newTraceID()
+	strArg := func(k string) string {
+		if arg == nil {
+			return ""
+		}
+		v, _ := arg[k].(string)
+		return v
+	}
 	switch target {
 	case "StartOrRecoverSession":
-		var req struct {
-			OldConnectionHandle string `json:"oldConnectionHandle"`
-			TraceParent         string `json:"traceParent"`
-		}
-		if len(args) > 0 {
-			_ = json.Unmarshal(args[0], &req)
-		}
+		oldHandle := strArg("oldConnectionHandle")
 		if *sess != nil {
 			hub.removeSession((*sess).handle)
 		}
-		newSess, recovered := hub.startOrRecover(req.OldConnectionHandle, meta.title, meta.entityID, meta.entityType, ws)
+		newSess, recovered := hub.startOrRecover(oldHandle, meta.title, meta.entityID, meta.entityType, useMsgPack, ws)
 		*sess = newSess
-		log.Printf("[playfab] pubsub StartOrRecoverSession title=%s recovered=%d", meta.title, len(recovered))
+		log.Printf("[playfab] pubsub StartOrRecoverSession title=%s msgpack=%v recovered=%d", meta.title, useMsgPack, len(recovered))
 		return map[string]any{
 			"newConnectionHandle": newSess.handle,
 			"recoveredTopics":     recovered,
@@ -497,14 +581,8 @@ func (s *server) dispatchPubSubInvocation(hub *pubsubHub, ws *wsConn, sess **pub
 			"traceId":             traceID,
 		}
 	case "AddEntityToSession":
-		var req struct {
-			EntityToken string `json:"entityToken"`
-		}
-		if len(args) > 0 {
-			_ = json.Unmarshal(args[0], &req)
-		}
-		if req.EntityToken != "" {
-			if c, err := s.verifyEntityToken(req.EntityToken, meta.title, s.now().UTC()); err == nil {
+		if tok := strArg("entityToken"); tok != "" {
+			if c, err := s.verifyEntityToken(tok, meta.title, s.now().UTC()); err == nil {
 				meta.entityID = c.EntityID
 				meta.entityType = c.entityType()
 				if *sess != nil && (*sess).entityID == "" {
@@ -560,7 +638,6 @@ func (s *server) lobbySubscribeResource(w http.ResponseWriter, r *http.Request, 
 	sess := s.pubsubStore().subscribe(in.PubSubConnectionHandle, topic, entID, entType)
 	success(w, map[string]any{"Topic": topic})
 	if sess != nil {
-		// Flush HTTP 200 first so the client registers Topic before receiving SubscribeSuccess.
 		if f, ok := w.(http.Flusher); ok {
 			f.Flush()
 		}
@@ -646,6 +723,352 @@ func (s *server) lobbyInvite(w http.ResponseWriter, r *http.Request, cfg titleCo
 	success(w, map[string]any{})
 }
 
+// --- Minimal SignalR MessagePack codec (stdlib-only) ---
+
+func encodeSignalRMsgPack(v any) []byte {
+	var body bytes.Buffer
+	writeMsgPack(&body, v)
+	var lenBuf [binary.MaxVarintLen64]byte
+	n := binary.PutUvarint(lenBuf[:], uint64(body.Len()))
+	out := make([]byte, n+body.Len())
+	copy(out, lenBuf[:n])
+	copy(out[n:], body.Bytes())
+	return out
+}
+
+func writeMsgPack(b *bytes.Buffer, v any) {
+	switch x := v.(type) {
+	case nil:
+		b.WriteByte(0xc0)
+	case bool:
+		if x {
+			b.WriteByte(0xc3)
+		} else {
+			b.WriteByte(0xc2)
+		}
+	case int:
+		writeMsgPackInt(b, int64(x))
+	case int64:
+		writeMsgPackInt(b, x)
+	case uint64:
+		writeMsgPackUint(b, x)
+	case string:
+		n := len(x)
+		switch {
+		case n < 32:
+			b.WriteByte(0xa0 | byte(n))
+		case n <= 0xff:
+			b.WriteByte(0xd9)
+			b.WriteByte(byte(n))
+		case n <= 0xffff:
+			b.WriteByte(0xda)
+			_ = binary.Write(b, binary.BigEndian, uint16(n))
+		default:
+			b.WriteByte(0xdb)
+			_ = binary.Write(b, binary.BigEndian, uint32(n))
+		}
+		b.WriteString(x)
+	case []byte:
+		n := len(x)
+		switch {
+		case n <= 0xff:
+			b.WriteByte(0xc4)
+			b.WriteByte(byte(n))
+		case n <= 0xffff:
+			b.WriteByte(0xc5)
+			_ = binary.Write(b, binary.BigEndian, uint16(n))
+		default:
+			b.WriteByte(0xc6)
+			_ = binary.Write(b, binary.BigEndian, uint32(n))
+		}
+		b.Write(x)
+	case []string:
+		writeMsgPackArrayHeader(b, len(x))
+		for _, item := range x {
+			writeMsgPack(b, item)
+		}
+	case []any:
+		writeMsgPackArrayHeader(b, len(x))
+		for _, item := range x {
+			writeMsgPack(b, item)
+		}
+	case map[string]any:
+		writeMsgPackMapHeader(b, len(x))
+		for k, val := range x {
+			writeMsgPack(b, k)
+			writeMsgPack(b, val)
+		}
+	default:
+		b.WriteByte(0xc0)
+	}
+}
+
+func writeMsgPackInt(b *bytes.Buffer, n int64) {
+	switch {
+	case n >= 0 && n <= 127:
+		b.WriteByte(byte(n))
+	case n < 0 && n >= -32:
+		b.WriteByte(byte(n))
+	case n >= 0:
+		writeMsgPackUint(b, uint64(n))
+	case n >= -128:
+		b.WriteByte(0xd0)
+		b.WriteByte(byte(int8(n)))
+	case n >= -32768:
+		b.WriteByte(0xd1)
+		_ = binary.Write(b, binary.BigEndian, int16(n))
+	default:
+		b.WriteByte(0xd2)
+		_ = binary.Write(b, binary.BigEndian, int32(n))
+	}
+}
+
+func writeMsgPackUint(b *bytes.Buffer, n uint64) {
+	switch {
+	case n <= 127:
+		b.WriteByte(byte(n))
+	case n <= 0xff:
+		b.WriteByte(0xcc)
+		b.WriteByte(byte(n))
+	case n <= 0xffff:
+		b.WriteByte(0xcd)
+		_ = binary.Write(b, binary.BigEndian, uint16(n))
+	case n <= 0xffffffff:
+		b.WriteByte(0xce)
+		_ = binary.Write(b, binary.BigEndian, uint32(n))
+	default:
+		b.WriteByte(0xcf)
+		_ = binary.Write(b, binary.BigEndian, n)
+	}
+}
+
+func writeMsgPackArrayHeader(b *bytes.Buffer, n int) {
+	switch {
+	case n < 16:
+		b.WriteByte(0x90 | byte(n))
+	case n <= 0xffff:
+		b.WriteByte(0xdc)
+		_ = binary.Write(b, binary.BigEndian, uint16(n))
+	default:
+		b.WriteByte(0xdd)
+		_ = binary.Write(b, binary.BigEndian, uint32(n))
+	}
+}
+
+func writeMsgPackMapHeader(b *bytes.Buffer, n int) {
+	switch {
+	case n < 16:
+		b.WriteByte(0x80 | byte(n))
+	case n <= 0xffff:
+		b.WriteByte(0xde)
+		_ = binary.Write(b, binary.BigEndian, uint16(n))
+	default:
+		b.WriteByte(0xdf)
+		_ = binary.Write(b, binary.BigEndian, uint32(n))
+	}
+}
+
+func decodeMsgPack(data []byte) (any, int, error) {
+	if len(data) == 0 {
+		return nil, 0, io.ErrUnexpectedEOF
+	}
+	tag := data[0]
+	switch {
+	case tag <= 0x7f:
+		return int64(tag), 1, nil
+	case tag >= 0xe0:
+		return int64(int8(tag)), 1, nil
+	case tag >= 0xa0 && tag <= 0xbf:
+		n := int(tag & 0x1f)
+		if len(data) < 1+n {
+			return nil, 0, io.ErrUnexpectedEOF
+		}
+		return string(data[1 : 1+n]), 1 + n, nil
+	case tag >= 0x90 && tag <= 0x9f:
+		return decodeMsgPackArray(data[1:], int(tag&0x0f), 1)
+	case tag >= 0x80 && tag <= 0x8f:
+		return decodeMsgPackMap(data[1:], int(tag&0x0f), 1)
+	}
+	switch tag {
+	case 0xc0:
+		return nil, 1, nil
+	case 0xc2:
+		return false, 1, nil
+	case 0xc3:
+		return true, 1, nil
+	case 0xcc:
+		if len(data) < 2 {
+			return nil, 0, io.ErrUnexpectedEOF
+		}
+		return int64(data[1]), 2, nil
+	case 0xcd:
+		if len(data) < 3 {
+			return nil, 0, io.ErrUnexpectedEOF
+		}
+		return int64(binary.BigEndian.Uint16(data[1:3])), 3, nil
+	case 0xce:
+		if len(data) < 5 {
+			return nil, 0, io.ErrUnexpectedEOF
+		}
+		return int64(binary.BigEndian.Uint32(data[1:5])), 5, nil
+	case 0xcf:
+		if len(data) < 9 {
+			return nil, 0, io.ErrUnexpectedEOF
+		}
+		return binary.BigEndian.Uint64(data[1:9]), 9, nil
+	case 0xd0:
+		if len(data) < 2 {
+			return nil, 0, io.ErrUnexpectedEOF
+		}
+		return int64(int8(data[1])), 2, nil
+	case 0xd1:
+		if len(data) < 3 {
+			return nil, 0, io.ErrUnexpectedEOF
+		}
+		return int64(int16(binary.BigEndian.Uint16(data[1:3]))), 3, nil
+	case 0xd2:
+		if len(data) < 5 {
+			return nil, 0, io.ErrUnexpectedEOF
+		}
+		return int64(int32(binary.BigEndian.Uint32(data[1:5]))), 5, nil
+	case 0xd3:
+		if len(data) < 9 {
+			return nil, 0, io.ErrUnexpectedEOF
+		}
+		return int64(binary.BigEndian.Uint64(data[1:9])), 9, nil
+	case 0xd9:
+		if len(data) < 2 {
+			return nil, 0, io.ErrUnexpectedEOF
+		}
+		n := int(data[1])
+		if len(data) < 2+n {
+			return nil, 0, io.ErrUnexpectedEOF
+		}
+		return string(data[2 : 2+n]), 2 + n, nil
+	case 0xda:
+		if len(data) < 3 {
+			return nil, 0, io.ErrUnexpectedEOF
+		}
+		n := int(binary.BigEndian.Uint16(data[1:3]))
+		if len(data) < 3+n {
+			return nil, 0, io.ErrUnexpectedEOF
+		}
+		return string(data[3 : 3+n]), 3 + n, nil
+	case 0xdb:
+		if len(data) < 5 {
+			return nil, 0, io.ErrUnexpectedEOF
+		}
+		n := int(binary.BigEndian.Uint32(data[1:5]))
+		if len(data) < 5+n {
+			return nil, 0, io.ErrUnexpectedEOF
+		}
+		return string(data[5 : 5+n]), 5 + n, nil
+	case 0xc4:
+		if len(data) < 2 {
+			return nil, 0, io.ErrUnexpectedEOF
+		}
+		n := int(data[1])
+		if len(data) < 2+n {
+			return nil, 0, io.ErrUnexpectedEOF
+		}
+		cp := make([]byte, n)
+		copy(cp, data[2:2+n])
+		return cp, 2 + n, nil
+	case 0xc5:
+		if len(data) < 3 {
+			return nil, 0, io.ErrUnexpectedEOF
+		}
+		n := int(binary.BigEndian.Uint16(data[1:3]))
+		if len(data) < 3+n {
+			return nil, 0, io.ErrUnexpectedEOF
+		}
+		cp := make([]byte, n)
+		copy(cp, data[3:3+n])
+		return cp, 3 + n, nil
+	case 0xc6:
+		if len(data) < 5 {
+			return nil, 0, io.ErrUnexpectedEOF
+		}
+		n := int(binary.BigEndian.Uint32(data[1:5]))
+		if len(data) < 5+n {
+			return nil, 0, io.ErrUnexpectedEOF
+		}
+		cp := make([]byte, n)
+		copy(cp, data[5:5+n])
+		return cp, 5 + n, nil
+	case 0xdc:
+		if len(data) < 3 {
+			return nil, 0, io.ErrUnexpectedEOF
+		}
+		return decodeMsgPackArray(data[3:], int(binary.BigEndian.Uint16(data[1:3])), 3)
+	case 0xdd:
+		if len(data) < 5 {
+			return nil, 0, io.ErrUnexpectedEOF
+		}
+		return decodeMsgPackArray(data[5:], int(binary.BigEndian.Uint32(data[1:5])), 5)
+	case 0xde:
+		if len(data) < 3 {
+			return nil, 0, io.ErrUnexpectedEOF
+		}
+		return decodeMsgPackMap(data[3:], int(binary.BigEndian.Uint16(data[1:3])), 3)
+	case 0xdf:
+		if len(data) < 5 {
+			return nil, 0, io.ErrUnexpectedEOF
+		}
+		return decodeMsgPackMap(data[5:], int(binary.BigEndian.Uint32(data[1:5])), 5)
+	default:
+		return nil, 0, fmt.Errorf("unsupported msgpack tag 0x%02x", tag)
+	}
+}
+
+func decodeMsgPackArray(data []byte, count, headerLen int) ([]any, int, error) {
+	out := make([]any, 0, count)
+	off := 0
+	for i := 0; i < count; i++ {
+		v, n, err := decodeMsgPack(data[off:])
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, v)
+		off += n
+	}
+	return out, headerLen + off, nil
+}
+
+func decodeMsgPackMap(data []byte, count, headerLen int) (map[string]any, int, error) {
+	out := make(map[string]any, count)
+	off := 0
+	for i := 0; i < count; i++ {
+		k, n, err := decodeMsgPack(data[off:])
+		if err != nil {
+			return nil, 0, err
+		}
+		off += n
+		v, n2, err := decodeMsgPack(data[off:])
+		if err != nil {
+			return nil, 0, err
+		}
+		off += n2
+		if ks, ok := k.(string); ok {
+			out[ks] = v
+		}
+	}
+	return out, headerLen + off, nil
+}
+
+func asInt(v any) (int, bool) {
+	switch x := v.(type) {
+	case int:
+		return x, true
+	case int64:
+		return int(x), true
+	case uint64:
+		return int(x), true
+	default:
+		return 0, false
+	}
+}
+
 // --- Minimal RFC 6455 WebSocket server (stdlib-only) ---
 
 type wsConn struct {
@@ -669,7 +1092,6 @@ func upgradeWebSocket(w http.ResponseWriter, r *http.Request) (*wsConn, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Clear http.Server ReadTimeout / WriteTimeout for the long-lived WebSocket.
 	_ = conn.SetDeadline(time.Time{})
 
 	sum := sha1.Sum([]byte(key + wsGUID))
@@ -729,9 +1151,10 @@ func (ws *wsConn) writeFrame(opcode byte, payload []byte) error {
 	return nil
 }
 
-func (ws *wsConn) writeText(payload []byte) error { return ws.writeFrame(0x1, payload) }
-func (ws *wsConn) writePong(payload []byte) error { return ws.writeFrame(0xA, payload) }
-func (ws *wsConn) writeClose() error              { return ws.writeFrame(0x8, nil) }
+func (ws *wsConn) writeText(payload []byte) error   { return ws.writeFrame(0x1, payload) }
+func (ws *wsConn) writeBinary(payload []byte) error { return ws.writeFrame(0x2, payload) }
+func (ws *wsConn) writePong(payload []byte) error   { return ws.writeFrame(0xA, payload) }
+func (ws *wsConn) writeClose() error                { return ws.writeFrame(0x8, nil) }
 
 func (ws *wsConn) readMessage() (byte, []byte, error) {
 	var msgOpcode byte
@@ -779,7 +1202,6 @@ func (ws *wsConn) readMessage() (byte, []byte, error) {
 				}
 			}
 		}
-		// Control frames (ping/pong/close) may appear between fragments.
 		if opcode == 0x9 { // Ping
 			_ = ws.writePong(buf)
 			continue
