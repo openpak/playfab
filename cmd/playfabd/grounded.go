@@ -926,6 +926,13 @@ func (s *server) executeCloudScript(w http.ResponseWriter, r *http.Request, cfg 
 		s.roomStore().destroyRoom(cfg.Title, c.Subject, roomID)
 		result = true
 
+	case "transferDeviceAccountToXBLAccount":
+		// Minecraft Bedrock / Minecraft Legends Switch account linking calls
+		// this CloudScript function before UnlinkNintendoServiceAccount +
+		// LinkNintendoServiceAccount. On OpenPak both identities already share
+		// the same OpenPak account, so the transfer succeeds immediately.
+		result = map[string]any{"success": true}
+
 	default:
 		log.Printf("[playfab] title=%s ExecuteCloudScript unsupported function=%q", cfg.Title, in.FunctionName)
 		failure(w, 400, "CloudScriptNotFound", 1072, "Unsupported CloudScript function.")

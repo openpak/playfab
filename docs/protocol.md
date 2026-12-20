@@ -78,10 +78,11 @@ negotiates Cofa 3.10 for Core Keeper (`94845`) and tracks active sessions under
 
 Minecraft Legends (Switch `v1.18.19068.0`, `01007C6012CC8000`, codename `Badger`)
 uses PlayFab `1401D` (`1401d.playfabapi.com`). It uses `LoginWithNintendoServiceAccount`,
-`LoginWithXbox`/`LinkXboxAccount`, `LinkNintendoServiceAccount`/`UnlinkNintendoServiceAccount`,
-`AttributeInstall`, `GetTelemetryIngestionConfig`, `title_player_account` and
-`master_player_account` entity tokens, Catalog v2, Lobby SDK, and internal token verification
-(`POST /internal/v1/entity/verify` on `:22651`) consumed by `openpak/minecraft-bedrock`.
+`LoginWithXbox`/`LinkXboxAccount`, `ExecuteCloudScript` (`transferDeviceAccountToXBLAccount`),
+`LinkNintendoServiceAccount`/`UnlinkNintendoServiceAccount`, `AttributeInstall`,
+`GetTelemetryIngestionConfig`, `title_player_account` and `master_player_account` entity tokens,
+Catalog v2, Lobby SDK, and internal token verification (`POST /internal/v1/entity/verify` on
+`:22651`) consumed by `openpak/minecraft-bedrock`.
 
 Minecraft Dungeons II (Switch `v1.2.2.0`, `0100A7C01B792000`, codename `Spicewood`)
 uses PlayFab `83156` (`83156.playfabapi.com`, staging `511EE` / `511ee.playfabapi.com`).

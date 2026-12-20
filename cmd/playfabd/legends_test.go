@@ -71,8 +71,12 @@ func TestMinecraftLegendsLoginAndEntityVerify(t *testing.T) {
 		t.Fatalf("internal entity verify failed: %d %s", rec.Code, rec.Body.String())
 	}
 
-	// 5. UnlinkNintendoServiceAccount, LinkNintendoServiceAccount, AttributeInstall, GetTelemetryIngestionConfig
+	// 5. transferDeviceAccountToXBLAccount, UnlinkNintendoServiceAccount, LinkNintendoServiceAccount, AttributeInstall, GetTelemetryIngestionConfig
 	xblHdr := map[string]string{"X-Authorization": xblLogin.SessionTicket}
+	if w := callHost(s, legendsHost, "/Client/ExecuteCloudScript",
+		`{"FunctionName":"transferDeviceAccountToXBLAccount","FunctionParameter":{}}`, xblHdr); w.Code != 200 || !strings.Contains(w.Body.String(), `"success":true`) {
+		t.Fatalf("ExecuteCloudScript transferDeviceAccountToXBLAccount failed: %d %s", w.Code, w.Body.String())
+	}
 	if w := callHost(s, legendsHost, "/Client/UnlinkNintendoServiceAccount", `{}`, xblHdr); w.Code != 200 {
 		t.Fatalf("UnlinkNintendoServiceAccount failed: %d %s", w.Code, w.Body.String())
 	}
