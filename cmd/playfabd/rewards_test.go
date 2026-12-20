@@ -311,3 +311,50 @@ func TestRewardsCatalogStoreAndPurchase(t *testing.T) {
 	}
 	fr.mu.Unlock()
 }
+
+func TestRewardsInlineLoginInventory(t *testing.T) {
+	fr, srv := newFakeRewards(t)
+	t.Setenv("PLAYFAB_REWARDS_TITLES", "D36D=super-animal-royale:ST")
+	t.Setenv("REWARDS_EVENTS_URL", srv.URL)
+	t.Setenv("REWARDS_EVENTS_KEY", "secret-key")
+	s, _, _ := testServiceWithApp(t, superAnimalRoyaleApplication)
+	s.rewards = rewardsFromEnv()
+
+	loginBody := `{"TitleId":"D36D","IdentityToken":"proven-nintendo-token","CreateAccount":true,"InfoRequestParameters":{"GetUserInventory":true,"GetUserVirtualCurrency":true}}`
+	w := callHost(s, superAnimalRoyaleHost, "/Client/LoginWithNintendoServiceAccount", loginBody, nil)
+	if w.Code != 200 {
+		t.Fatalf("login = %d %s", w.Code, w.Body)
+	}
+	var resp struct {
+		Data struct {
+			InfoResultPayload struct {
+				UserInventory []struct {
+					ItemID string `json:"ItemId"`
+				} `json:"UserInventory"`
+				UserVirtualCurrency map[string]int64 `json:"UserVirtualCurrency"`
+			} `json:"InfoResultPayload"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, it := range resp.Data.InfoResultPayload.UserInventory {
+		got[it.ItemID] = true
+	}
+	if !got["hat_base"] || !got["hat_starter"] {
+		t.Fatalf("inline UserInventory missing base/owned items: %+v", resp.Data.InfoResultPayload.UserInventory)
+	}
+	if resp.Data.InfoResultPayload.UserVirtualCurrency["ST"] != 500 {
+		t.Fatalf("inline UserVirtualCurrency = %+v, want ST=500", resp.Data.InfoResultPayload.UserVirtualCurrency)
+	}
+
+	// Outage fails open: login still succeeds with empty UserInventory / UserVirtualCurrency.
+	fr.mu.Lock()
+	fr.down = true
+	fr.mu.Unlock()
+	w = callHost(s, superAnimalRoyaleHost, "/Client/LoginWithNintendoServiceAccount", loginBody, nil)
+	if w.Code != 200 {
+		t.Fatalf("login during rewards outage = %d %s, want 200 fail-open", w.Code, w.Body)
+	}
+}

@@ -388,7 +388,20 @@ func (s *server) login(w http.ResponseWriter, r *http.Request, cfg titleConfig) 
 	result := loginResult{PlayFabID: p.PlayFabID, SessionTicket: ticket, EntityToken: entity, NewlyCreated: created, LastLoginTime: lastLogin,
 		SettingsForUser: map[string]bool{"GatherDeviceInfo": false, "GatherFocusInfo": false, "NeedsAttribution": false}}
 	if in.InfoRequestParameters != nil {
-		result.InfoResultPayload = combinedInfo(*in.InfoRequestParameters, p, id, created, now, s.buildLinkedAccounts(cfg.Title, id.AccountID, id.Nickname))
+		payload := combinedInfo(*in.InfoRequestParameters, p, id, created, now, s.buildLinkedAccounts(cfg.Title, id.AccountID, id.Nickname))
+		if in.InfoRequestParameters.GetUserInventory || in.InfoRequestParameters.GetUserVirtualCurrency {
+			if rt, ok := s.rewardsFor(cfg); ok {
+				if inv, vc, err := buildRewardsInventory(r.Context(), rt, id.BaasUserID); err == nil {
+					if in.InfoRequestParameters.GetUserInventory {
+						payload["UserInventory"] = inv
+					}
+					if in.InfoRequestParameters.GetUserVirtualCurrency {
+						payload["UserVirtualCurrency"] = vc
+					}
+				}
+			}
+		}
+		result.InfoResultPayload = payload
 	}
 	success(w, result)
 }

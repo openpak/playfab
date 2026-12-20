@@ -156,26 +156,12 @@ func decodeOptionalBody(w http.ResponseWriter, r *http.Request, out any) bool {
 	return true
 }
 
-func (s *server) getUserInventory(w http.ResponseWriter, r *http.Request, cfg titleConfig) {
-	rt, ok := s.rewardsFor(cfg)
-	if !ok {
-		unavailable(w)
-		return
-	}
-	var in struct{}
-	if !decodeOptionalBody(w, r, &in) {
-		return
-	}
-	c, ok := s.authSession(w, r, cfg)
-	if !ok {
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+func buildRewardsInventory(ctx context.Context, rt *rewardsTitle, baasUserID string) ([]map[string]any, map[string]int64, error) {
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	snap, err := rt.wallet.InventoryFor(ctx, c.BaasUserID, "")
+	snap, err := rt.wallet.InventoryFor(ctx, baasUserID, "")
 	if err != nil {
-		unavailable(w)
-		return
+		return nil, nil, err
 	}
 	inv := []map[string]any{}
 	var bal int64
@@ -203,10 +189,32 @@ func (s *server) getUserInventory(w http.ResponseWriter, r *http.Request, cfg ti
 			}
 		}
 	}
+	return inv, map[string]int64{rt.currency: bal}, nil
+}
+
+func (s *server) getUserInventory(w http.ResponseWriter, r *http.Request, cfg titleConfig) {
+	rt, ok := s.rewardsFor(cfg)
+	if !ok {
+		unavailable(w)
+		return
+	}
+	var in struct{}
+	if !decodeOptionalBody(w, r, &in) {
+		return
+	}
+	c, ok := s.authSession(w, r, cfg)
+	if !ok {
+		return
+	}
+	inv, vc, err := buildRewardsInventory(r.Context(), rt, c.BaasUserID)
+	if err != nil {
+		unavailable(w)
+		return
+	}
 	success(w, map[string]any{
 		"PlayFabId":                    c.Subject,
 		"Inventory":                    inv,
-		"VirtualCurrency":              map[string]int64{rt.currency: bal},
+		"VirtualCurrency":              vc,
 		"VirtualCurrencyRechargeTimes": map[string]any{},
 	})
 }

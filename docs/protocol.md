@@ -8,7 +8,7 @@ credential verification remains in nx-baas.
 
 | API | Behavior |
 | --- | --- |
-| `POST /Client/LoginWithNintendoServiceAccount` | Proves `IdentityToken` (or older `Token`) through nx-baas, checks the verified application, creates/loads the local title player, records `NintendoSwitchAccount` link, returns a session ticket and title-player entity token |
+| `POST /Client/LoginWithNintendoServiceAccount` | Proves `IdentityToken` (or older `Token`) through nx-baas, checks the verified application, creates/loads the local title player, records `NintendoSwitchAccount` link, returns a session ticket and title-player entity token, and populates `InfoResultPayload.UserInventory` / `UserVirtualCurrency` inline from Rewards when requested for `PLAYFAB_REWARDS_TITLES` (failing open if Rewards is unreachable) |
 | `POST /Client/LoginWithXbox`, `POST /Client/LinkXboxAccount`, `POST /Client/UnlinkXboxAccount` | Verifies `XBL3.0` XSTS tokens through `XBL_INTERNAL_URL` (`/internal/v1/xsts/verify`) and links/unlinks `XboxLive` XUIDs in `playfab_platform_links` |
 | `POST /Client/GetPlayerProfile`, `POST /Client/UpdateUserTitleDisplayName` | Returns local player profile with `LinkedAccounts` (`NintendoSwitchAccount`, `XboxLive`); caches title display name in memory without persisting player identity columns in SQL |
 | `POST /Client/GetTitleData`, `POST /Client/GetUserReadOnlyData`, `POST /Client/GetUserData`, `POST /Client/UpdateUserData` | Empty title/read-only data (client defaults); per-account `playfab_user_data` key/value storage |
