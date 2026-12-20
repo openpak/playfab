@@ -37,6 +37,9 @@ const (
 	dungeons2Application         = "0100a7c01b792000"
 	dungeons2Host                = "83156.playfabapi.com"
 	dungeons2StagingHost         = "511ee.playfabapi.com"
+	legendsTitle                 = "1401D"
+	legendsApplication           = "01007c6012cc8000"
+	legendsHost                  = "1401d.playfabapi.com"
 
 	// DOOM + DOOM II (2024, KEX) on Switch. Switch application from
 	// Blawar/titledb (US.en.json, nsuId 70010000078053). The PlayFab TitleId
@@ -60,6 +63,7 @@ func defaultTitles() map[string]titleConfig {
 		dungeons1Host:         {Title: dungeons1Title, Application: dungeons1Application, Host: dungeons1Host},
 		dungeons2Host:         {Title: dungeons2Title, Application: dungeons2Application, Host: dungeons2Host},
 		dungeons2StagingHost:  {Title: dungeons2StagingTitle, Application: dungeons2Application, Host: dungeons2StagingHost},
+		legendsHost:           {Title: legendsTitle, Application: legendsApplication, Host: legendsHost},
 	}
 	for _, extra := range titlesFromEnv() {
 		if _, reserved := titles[extra.Host]; !reserved {
