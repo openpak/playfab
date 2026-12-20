@@ -137,7 +137,7 @@ func TestLoginPersistsIdentityAndSigningMaterial(t *testing.T) {
 	if !first.NewlyCreated || first.PlayFabID == "" || first.SessionTicket == "" || first.EntityToken.Entity.ID == "" || first.EntityToken.Entity.Type != "title_player_account" || first.EntityToken.EntityToken == "" {
 		t.Fatalf("incomplete SDK login: %+v", first)
 	}
-	if first.SessionTicket == first.EntityToken.EntityToken || !first.EntityToken.TokenExpiration.Equal(s.now().Add(time.Hour)) {
+	if first.SessionTicket == first.EntityToken.EntityToken || !first.EntityToken.TokenExpiration.Equal(s.now().Add(tokenLifetime)) {
 		t.Fatal("incorrect credentials or expiry")
 	}
 	if !first.LastLoginTime.Equal(time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC)) {
@@ -218,7 +218,7 @@ func TestExchangeRejectsWrongExpiredOrTamperedCredentials(t *testing.T) {
 	wrong := p
 	wrong.TitleID = "00000"
 	wrongTitle, _, _ := s.issue(wrong, id, sessionAudience, s.now())
-	expired, _, _ := s.issue(p, id, sessionAudience, s.now().Add(-time.Hour))
+	expired, _, _ := s.issue(p, id, sessionAudience, s.now().Add(-tokenLifetime))
 	future, _, _ := s.issue(p, id, sessionAudience, s.now().Add(time.Minute))
 	otherEntity := p
 	otherEntity.EntityID = "different"
@@ -248,7 +248,7 @@ func TestExchangeRejectsWrongExpiredOrTamperedCredentials(t *testing.T) {
 	before := s.now()
 	s.now = func() time.Time { return before.Add(30 * time.Minute) }
 	refreshed := entityData(t, call(s, "/Authentication/GetEntityToken", "{}", map[string]string{"X-EntityToken": login.EntityToken.EntityToken}))
-	if refreshed.Entity != login.EntityToken.Entity || !refreshed.TokenExpiration.Equal(s.now().Add(time.Hour)) {
+	if refreshed.Entity != login.EntityToken.Entity || !refreshed.TokenExpiration.Equal(s.now().Add(tokenLifetime)) {
 		t.Fatal("refresh did not renew expiry")
 	}
 }

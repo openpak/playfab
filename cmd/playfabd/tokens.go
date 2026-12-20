@@ -16,7 +16,7 @@ const (
 	tokenIssuer     = "openpak/playfab"
 	sessionAudience = "playfab/client"
 	entityAudience  = "playfab/entity"
-	tokenLifetime   = time.Hour
+	tokenLifetime   = 24 * time.Hour
 )
 
 type credential struct {

@@ -60,6 +60,21 @@ type entityResult struct {
 	EntityToken     string    `json:"EntityToken"`
 	TokenExpiration time.Time `json:"TokenExpiration"`
 }
+
+// MarshalJSON formats TokenExpiration with millisecond precision (.000Z) so
+// PlayFab C++ SDKs parsing "%Y-%m-%dT%H:%M:%S.000Z" (e.g. Minecraft Legends)
+// do not treat the timestamp as epoch 0 and loop on GetEntityToken.
+func (e entityResult) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		Entity          entityKey `json:"Entity"`
+		EntityToken     string    `json:"EntityToken"`
+		TokenExpiration string    `json:"TokenExpiration"`
+	}{
+		Entity:          e.Entity,
+		EntityToken:     e.EntityToken,
+		TokenExpiration: e.TokenExpiration.UTC().Format("2006-01-02T15:04:05.000Z"),
+	})
+}
 type loginRequest struct {
 	TitleID               string      `json:"TitleId"`
 	IdentityToken         string      `json:"IdentityToken"`
