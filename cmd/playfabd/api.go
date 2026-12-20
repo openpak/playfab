@@ -247,6 +247,10 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.fileAbortUploads(rec, r, cfg)
 	case "/File/DeleteFiles":
 		s.fileDeleteFiles(rec, r, cfg)
+	case "/Object/GetObjects":
+		s.objectGetObjects(rec, r, cfg)
+	case "/Object/SetObjects":
+		s.objectSetObjects(rec, r, cfg)
 	default:
 		unavailable(rec)
 	}
@@ -263,7 +267,7 @@ func logOperation(path string) string {
 		return "unsupported"
 	}
 	switch parts[1] {
-	case "Client", "Authentication", "MultiplayerServer", "Lobby", "Match", "Party", "CloudScript", "Data", "Profile", "Event", "Events", "Catalog", "PubSub", "File":
+	case "Client", "Authentication", "MultiplayerServer", "Lobby", "Match", "Party", "CloudScript", "Data", "Profile", "Event", "Events", "Catalog", "PubSub", "File", "Object":
 	default:
 		return "unsupported"
 	}

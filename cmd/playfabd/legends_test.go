@@ -77,17 +77,28 @@ func TestMinecraftLegendsLoginAndEntityVerify(t *testing.T) {
 		`{"FunctionName":"transferDeviceAccountToXBLAccount","FunctionParameter":{}}`, xblHdr); w.Code != 200 || !strings.Contains(w.Body.String(), `"success":true`) {
 		t.Fatalf("ExecuteCloudScript transferDeviceAccountToXBLAccount failed: %d %s", w.Code, w.Body.String())
 	}
-	if w := callHost(s, legendsHost, "/Client/UnlinkNintendoServiceAccount", `{}`, xblHdr); w.Code != 200 {
-		t.Fatalf("UnlinkNintendoServiceAccount failed: %d %s", w.Code, w.Body.String())
+	if w := callHost(s, legendsHost, "/Client/UnlinkNintendoServiceAccount", ``, xblHdr); w.Code != 200 {
+		t.Fatalf("UnlinkNintendoServiceAccount (empty body) failed: %d %s", w.Code, w.Body.String())
 	}
 	if w := callHost(s, legendsHost, "/Client/LinkNintendoServiceAccount",
 		`{"IdentityToken":"proven-nintendo-token","ForceLink":true}`, xblHdr); w.Code != 200 {
 		t.Fatalf("LinkNintendoServiceAccount failed: %d %s", w.Code, w.Body.String())
 	}
-	if w := callHost(s, legendsHost, "/Client/AttributeInstall", `{}`, xblHdr); w.Code != 200 {
+	if w := callHost(s, legendsHost, "/Client/AttributeInstall", ``, xblHdr); w.Code != 200 {
 		t.Fatalf("AttributeInstall failed: %d %s", w.Code, w.Body.String())
 	}
-	if w := callHost(s, legendsHost, "/Event/GetTelemetryIngestionConfig", `{}`, nil); w.Code != 200 {
+	if w := callHost(s, legendsHost, "/Event/GetTelemetryIngestionConfig", ``, nil); w.Code != 200 {
 		t.Fatalf("GetTelemetryIngestionConfig failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// 6. Entity Data API (/Object/SetObjects and /Object/GetObjects)
+	entHdr := map[string]string{"X-EntityToken": xblLogin.EntityToken.EntityToken}
+	if w := callHost(s, legendsHost, "/Object/SetObjects",
+		`{"Entity":{"Id":"`+xblLogin.EntityToken.Entity.ID+`","Type":"title_player_account"},"Objects":[{"ObjectName":"prefs","DataObject":{"banner":"gold"}}]}`, entHdr); w.Code != 200 {
+		t.Fatalf("SetObjects failed: %d %s", w.Code, w.Body.String())
+	}
+	if w := callHost(s, legendsHost, "/Object/GetObjects",
+		`{"Entity":{"Id":"`+xblLogin.EntityToken.Entity.ID+`","Type":"title_player_account"},"EscapeObject":false}`, entHdr); w.Code != 200 || !strings.Contains(w.Body.String(), `"banner":"gold"`) {
+		t.Fatalf("GetObjects failed: %d %s", w.Code, w.Body.String())
 	}
 }

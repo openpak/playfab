@@ -80,7 +80,7 @@ Minecraft Legends (Switch `v1.18.19068.0`, `01007C6012CC8000`, codename `Badger`
 uses PlayFab `1401D` (`1401d.playfabapi.com`). It uses `LoginWithNintendoServiceAccount`,
 `LoginWithXbox`/`LinkXboxAccount`, `ExecuteCloudScript` (`transferDeviceAccountToXBLAccount`),
 `LinkNintendoServiceAccount`/`UnlinkNintendoServiceAccount`, `AttributeInstall`,
-`GetTelemetryIngestionConfig`, `title_player_account` and `master_player_account` entity tokens,
+`GetTelemetryIngestionConfig`, `/Object/GetObjects` and `/Object/SetObjects`, `title_player_account` and `master_player_account` entity tokens,
 Catalog v2, Lobby SDK, and internal token verification (`POST /internal/v1/entity/verify` on
 `:22651`) consumed by `openpak/minecraft-bedrock`.
 

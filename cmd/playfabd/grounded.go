@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"strconv"
@@ -528,10 +529,7 @@ func (s *server) unlinkNintendoServiceAccount(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
-	var in map[string]any
-	if !decodeBody(w, r, &in) {
-		return
-	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, maxBody))
 	if err := s.state.deletePlatformLink(cfg.Title, c.AccountID, platformNintendoSwitchAccount); err != nil {
 		unavailable(w)
 		return
@@ -544,23 +542,120 @@ func (s *server) attributeInstall(w http.ResponseWriter, r *http.Request, cfg ti
 	if _, ok := s.requireSession(w, r, cfg); !ok {
 		return
 	}
-	var in map[string]any
-	if !decodeBody(w, r, &in) {
-		return
-	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, maxBody))
 	success(w, map[string]any{})
 }
 
 func (s *server) getTelemetryIngestionConfig(w http.ResponseWriter, r *http.Request, cfg titleConfig) {
-	var in map[string]any
-	if !decodeBody(w, r, &in) {
-		return
-	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, maxBody))
 	success(w, map[string]any{
 		"TenantId":                 cfg.Title,
 		"IngestionKey":             "",
 		"TelemetryJwtHeaderKey":    "",
 		"TelemetryJwtHeaderPrefix": "",
+	})
+}
+
+const entityObjectKeyPrefix = "entity_obj:"
+
+func (s *server) objectGetObjects(w http.ResponseWriter, r *http.Request, cfg titleConfig) {
+	c, ok := s.requireEntityCred(w, r, cfg)
+	if !ok {
+		return
+	}
+	var in struct {
+		Entity       *entityKey `json:"Entity"`
+		EscapeObject bool       `json:"EscapeObject"`
+	}
+	if !decodeBody(w, r, &in) {
+		return
+	}
+	ent := entityKey{ID: c.Subject, Type: "title_player_account"}
+	if in.Entity != nil && strings.TrimSpace(in.Entity.ID) != "" {
+		ent.ID = strings.TrimSpace(in.Entity.ID)
+		if strings.TrimSpace(in.Entity.Type) != "" {
+			ent.Type = strings.TrimSpace(in.Entity.Type)
+		}
+	}
+	all, err := s.state.getUserData(cfg.Title, c.AccountID, nil, false)
+	if err != nil {
+		unavailable(w)
+		return
+	}
+	objects := map[string]any{}
+	for k, rec := range all {
+		if !strings.HasPrefix(k, entityObjectKeyPrefix) {
+			continue
+		}
+		name := strings.TrimPrefix(k, entityObjectKeyPrefix)
+		obj := map[string]any{
+			"ObjectName": name,
+		}
+		if in.EscapeObject {
+			obj["EscapedDataObject"] = rec.Value
+		} else {
+			var parsed any
+			if json.Unmarshal([]byte(rec.Value), &parsed) == nil {
+				obj["DataObject"] = parsed
+			} else {
+				obj["DataObject"] = rec.Value
+			}
+		}
+		objects[name] = obj
+	}
+	success(w, map[string]any{
+		"Entity":         ent,
+		"Objects":        objects,
+		"ProfileVersion": 1,
+	})
+}
+
+func (s *server) objectSetObjects(w http.ResponseWriter, r *http.Request, cfg titleConfig) {
+	c, ok := s.requireEntityCred(w, r, cfg)
+	if !ok {
+		return
+	}
+	var in struct {
+		Entity  *entityKey `json:"Entity"`
+		Objects []struct {
+			ObjectName        string          `json:"ObjectName"`
+			DataObject        json.RawMessage `json:"DataObject"`
+			EscapedDataObject string          `json:"EscapedDataObject"`
+			DeleteObject      bool            `json:"DeleteObject"`
+		} `json:"Objects"`
+	}
+	if !decodeBody(w, r, &in) {
+		return
+	}
+	updates := map[string]*string{}
+	var deletes []string
+	results := make([]map[string]any, 0, len(in.Objects))
+	for _, o := range in.Objects {
+		name := strings.TrimSpace(o.ObjectName)
+		if name == "" {
+			continue
+		}
+		k := entityObjectKeyPrefix + name
+		if o.DeleteObject {
+			deletes = append(deletes, k)
+			results = append(results, map[string]any{"ObjectName": name, "OperationReason": "Deleted"})
+		} else {
+			val := o.EscapedDataObject
+			if val == "" && len(o.DataObject) > 0 {
+				val = string(o.DataObject)
+			}
+			v := val
+			updates[k] = &v
+			results = append(results, map[string]any{"ObjectName": name, "OperationReason": "Updated"})
+		}
+	}
+	if err := s.state.updateUserData(cfg.Title, c.AccountID, updates, deletes, "Private", s.now().UTC()); err != nil {
+		unavailable(w)
+		return
+	}
+	success(w, map[string]any{
+		"ProfileVersion": 1,
+		"SetResults":     results,
 	})
 }
 
