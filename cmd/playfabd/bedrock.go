@@ -751,13 +751,22 @@ func (s *server) internalVerifyEntityHandler(internalKey string) http.HandlerFun
 			return
 		}
 		var in struct {
-			EntityToken string `json:"entity_token"`
+			EntityToken   string `json:"entity_token"`
+			SessionTicket string `json:"session_ticket"`
 		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(&in); err != nil || strings.TrimSpace(in.EntityToken) == "" {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(&in); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "entity_token is required"})
 			return
 		}
-		c, err := s.verifyAnyEntity(strings.TrimSpace(in.EntityToken), s.now().UTC())
+		tok := strings.TrimSpace(in.EntityToken)
+		if tok == "" {
+			tok = strings.TrimSpace(in.SessionTicket)
+		}
+		if tok == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "entity_token is required"})
+			return
+		}
+		c, err := s.verifyAnyCredential(tok, s.now().UTC())
 		if err != nil {
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid entity token"})
 			return

@@ -136,13 +136,27 @@ func (s *server) verify(token, audience, title string, now time.Time) (credentia
 // verifyAnyEntity validates an EntityToken across any configured title for
 // internal downstream services (e.g. openpak/minecraft-bedrock).
 func (s *server) verifyAnyEntity(token string, now time.Time) (credential, error) {
+	return s.verifyAnyAudience(token, entityAudience, now)
+}
+
+// verifyAnyCredential validates either an EntityToken (opet1) or a SessionTicket
+// (opst1) across any configured title for internal downstream services (e.g.
+// openpak/minecraft-dungeons /login/playfab which exchanges SessionTicket).
+func (s *server) verifyAnyCredential(token string, now time.Time) (credential, error) {
+	if strings.HasPrefix(token, tokenPrefix(sessionAudience)+".") {
+		return s.verifyAnyAudience(token, sessionAudience, now)
+	}
+	return s.verifyAnyAudience(token, entityAudience, now)
+}
+
+func (s *server) verifyAnyAudience(token, audience string, now time.Time) (credential, error) {
 	var c credential
 	bad := errors.New("invalid entity token")
 	if len(token) > 8192 {
 		return c, bad
 	}
 	parts := strings.Split(token, ".")
-	if len(parts) != 3 || parts[0] != tokenPrefix(entityAudience) {
+	if len(parts) != 3 || parts[0] != tokenPrefix(audience) {
 		return c, bad
 	}
 	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
@@ -158,10 +172,10 @@ func (s *server) verifyAnyEntity(token string, now time.Time) (credential, error
 	if err != nil || json.Unmarshal(b, &c) != nil {
 		return c, bad
 	}
-	if c.Issuer != tokenIssuer || c.Audience != entityAudience || c.TitleID == "" || c.ExpiresAt <= now.Unix() || c.IssuedAt > now.Unix() || c.Nonce == "" {
+	if c.Issuer != tokenIssuer || c.Audience != audience || c.TitleID == "" || c.ExpiresAt <= now.Unix() || c.IssuedAt > now.Unix() || c.Nonce == "" {
 		return credential{}, bad
 	}
-	return s.verify(token, entityAudience, c.TitleID, now)
+	return s.verify(token, audience, c.TitleID, now)
 }
 
 // verifyEntityForParty validates an EntityToken presented inside PlayFab Party

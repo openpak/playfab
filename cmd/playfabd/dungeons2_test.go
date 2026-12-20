@@ -55,19 +55,21 @@ func TestMinecraftDungeons2LoginQosAndEntityVerify(t *testing.T) {
 		t.Fatalf("unexpected qos servers: %+v", qr.Data.QosServers)
 	}
 
-	// 3. Internal /internal/v1/entity/verify accepts the Dungeons 2 entity token.
+	// 3. Internal /internal/v1/entity/verify accepts both EntityToken and SessionTicket.
 	vh := s.internalVerifyEntityHandler("secret-key")
-	vreq := httptest.NewRequest(http.MethodPost, "/internal/v1/entity/verify", bytes.NewBufferString(`{"entity_token":"`+lr.Data.EntityToken.EntityToken+`"}`))
-	vreq.Header.Set("X-Internal-Key", "secret-key")
-	vrec := httptest.NewRecorder()
-	vh.ServeHTTP(vrec, vreq)
-	if vrec.Code != 200 {
-		t.Fatalf("internal verify: %d %s", vrec.Code, vrec.Body.String())
-	}
-	var verified map[string]any
-	_ = json.Unmarshal(vrec.Body.Bytes(), &verified)
-	if verified["title_id"] != "83156" {
-		t.Fatalf("unexpected title_id: %v", verified)
+	for _, tok := range []string{lr.Data.EntityToken.EntityToken, lr.Data.SessionTicket} {
+		vreq := httptest.NewRequest(http.MethodPost, "/internal/v1/entity/verify", bytes.NewBufferString(`{"entity_token":"`+tok+`"}`))
+		vreq.Header.Set("X-Internal-Key", "secret-key")
+		vrec := httptest.NewRecorder()
+		vh.ServeHTTP(vrec, vreq)
+		if vrec.Code != 200 {
+			t.Fatalf("internal verify (%s): %d %s", tok[:5], vrec.Code, vrec.Body.String())
+		}
+		var verified map[string]any
+		_ = json.Unmarshal(vrec.Body.Bytes(), &verified)
+		if verified["title_id"] != "83156" {
+			t.Fatalf("unexpected title_id: %v", verified)
+		}
 	}
 
 	// 4. Staging host 511ee.playfabapi.com also works.
