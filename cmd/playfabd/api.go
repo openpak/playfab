@@ -443,7 +443,7 @@ func (s *server) getEntityToken(w http.ResponseWriter, r *http.Request, cfg titl
 		}
 	}
 	var id identity
-	if strings.HasPrefix(c.BaasUserID, "custom:") {
+	if strings.HasPrefix(c.BaasUserID, "custom:") || strings.HasPrefix(c.BaasUserID, "xbl:") || c.BaasUserID == strconv.FormatUint(c.PID, 10) {
 		id = identity{PID: c.PID, AccountID: c.AccountID, BaasUserID: c.BaasUserID, Nickname: s.roomStore().getDisplayName(cfg.Title, c.Subject)}
 	} else {
 		var err error

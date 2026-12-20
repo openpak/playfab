@@ -47,7 +47,7 @@ func TestMinecraftLegendsLoginAndEntityVerify(t *testing.T) {
 	w = callHost(s, legendsHost, "/Authentication/GetEntityToken",
 		`{"Entity":{"Id":"`+login.PlayFabID+`","Type":"master_player_account"}}`,
 		map[string]string{"X-EntityToken": login.EntityToken.EntityToken})
-	if w.Code != 200 || !strings.Contains(w.Body.String(), `"Type":"master_player_account"`) {
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"Type":"master_player_account"`) || !strings.Contains(w.Body.String(), `.000Z"`) {
 		t.Fatalf("GetEntityToken master_player_account failed: %d %s", w.Code, w.Body.String())
 	}
 
@@ -57,6 +57,12 @@ func TestMinecraftLegendsLoginAndEntityVerify(t *testing.T) {
 	xblLogin := loginData(t, w)
 	if xblLogin.EntityToken.EntityToken == "" {
 		t.Fatalf("empty XBL login entity token: %+v", xblLogin)
+	}
+	w = callHost(s, legendsHost, "/Authentication/GetEntityToken",
+		`{"Entity":{"Id":"`+xblLogin.PlayFabID+`","Type":"master_player_account"}}`,
+		map[string]string{"X-Authentication": xblLogin.SessionTicket})
+	if w.Code != 200 {
+		t.Fatalf("GetEntityToken after LoginWithXbox failed: %d %s", w.Code, w.Body.String())
 	}
 
 	// 4. Internal /internal/v1/entity/verify used by openpak/minecraft-bedrock
