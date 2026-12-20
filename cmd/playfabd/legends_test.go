@@ -70,4 +70,20 @@ func TestMinecraftLegendsLoginAndEntityVerify(t *testing.T) {
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"account_id":"acc-legends"`) {
 		t.Fatalf("internal entity verify failed: %d %s", rec.Code, rec.Body.String())
 	}
+
+	// 5. UnlinkNintendoServiceAccount, LinkNintendoServiceAccount, AttributeInstall, GetTelemetryIngestionConfig
+	xblHdr := map[string]string{"X-Authorization": xblLogin.SessionTicket}
+	if w := callHost(s, legendsHost, "/Client/UnlinkNintendoServiceAccount", `{}`, xblHdr); w.Code != 200 {
+		t.Fatalf("UnlinkNintendoServiceAccount failed: %d %s", w.Code, w.Body.String())
+	}
+	if w := callHost(s, legendsHost, "/Client/LinkNintendoServiceAccount",
+		`{"IdentityToken":"proven-nintendo-token","ForceLink":true}`, xblHdr); w.Code != 200 {
+		t.Fatalf("LinkNintendoServiceAccount failed: %d %s", w.Code, w.Body.String())
+	}
+	if w := callHost(s, legendsHost, "/Client/AttributeInstall", `{}`, xblHdr); w.Code != 200 {
+		t.Fatalf("AttributeInstall failed: %d %s", w.Code, w.Body.String())
+	}
+	if w := callHost(s, legendsHost, "/Event/GetTelemetryIngestionConfig", `{}`, nil); w.Code != 200 {
+		t.Fatalf("GetTelemetryIngestionConfig failed: %d %s", w.Code, w.Body.String())
+	}
 }

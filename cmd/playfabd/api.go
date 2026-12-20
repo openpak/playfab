@@ -159,6 +159,12 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.linkXboxAccount(rec, r, cfg)
 	case "/Client/UnlinkXboxAccount":
 		s.unlinkXboxAccount(rec, r, cfg)
+	case "/Client/LinkNintendoServiceAccount":
+		s.linkNintendoServiceAccount(rec, r, cfg)
+	case "/Client/UnlinkNintendoServiceAccount":
+		s.unlinkNintendoServiceAccount(rec, r, cfg)
+	case "/Client/AttributeInstall":
+		s.attributeInstall(rec, r, cfg)
 	case "/Client/GetPlayerProfile":
 		s.getPlayerProfile(rec, r, cfg)
 	case "/Client/UpdateUserTitleDisplayName":
@@ -197,6 +203,8 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.observePartyTelemetry(rec, r, cfg)
 	case "/Event/WriteEvents":
 		s.writeEvents(rec, r, cfg)
+	case "/Event/GetTelemetryIngestionConfig":
+		s.getTelemetryIngestionConfig(rec, r, cfg)
 	case "/MultiplayerServer/ListPartyQosServers", "/MultiplayerServer/ListQosServersForTitle":
 		s.listPartyQosServers(rec, r, cfg)
 	case "/Party/RequestParty":

@@ -478,6 +478,92 @@ func (s *server) unlinkXboxAccount(w http.ResponseWriter, r *http.Request, cfg t
 	success(w, map[string]any{})
 }
 
+func (s *server) linkNintendoServiceAccount(w http.ResponseWriter, r *http.Request, cfg titleConfig) {
+	c, ok := s.requireSession(w, r, cfg)
+	if !ok {
+		return
+	}
+	var in struct {
+		IdentityToken string `json:"IdentityToken"`
+		Token         string `json:"Token"`
+		ForceLink     bool   `json:"ForceLink"`
+	}
+	if !decodeBody(w, r, &in) {
+		return
+	}
+	tok := strings.TrimSpace(in.IdentityToken)
+	if tok == "" {
+		tok = strings.TrimSpace(in.Token)
+	}
+	if tok == "" || len(tok) > 6144 {
+		failure(w, 400, "InvalidParams", 1000, "IdentityToken is required.")
+		return
+	}
+	id, err := s.ids.lookup(r.Context(), map[string]string{"id_token": tok})
+	if err != nil {
+		identityFailure(w, err)
+		return
+	}
+	if !strings.EqualFold(id.ApplicationID, cfg.Application) {
+		failure(w, 400, "InvalidTitleId", 1004, "Nintendo token is not scoped to this title.")
+		return
+	}
+	if existingAcct, exists := s.state.lookupAccountByPlatform(cfg.Title, platformNintendoSwitchAccount, id.BaasUserID); exists && existingAcct != c.AccountID && !in.ForceLink {
+		failure(w, 400, "LinkedAccountAlreadyClaimed", 1012, "Nintendo Service Account is already linked to another PlayFab account.")
+		return
+	}
+	now := s.now().UTC()
+	if err := s.state.upsertPlatformLink(cfg.Title, c.AccountID, platformNintendoSwitchAccount, id.BaasUserID, now); err != nil {
+		unavailable(w)
+		return
+	}
+	if id.PID != 0 {
+		_ = s.state.upsertPlatformLink(cfg.Title, c.AccountID, platformNintendoSwitchPID, strconv.FormatUint(id.PID, 10), now)
+	}
+	success(w, map[string]any{})
+}
+
+func (s *server) unlinkNintendoServiceAccount(w http.ResponseWriter, r *http.Request, cfg titleConfig) {
+	c, ok := s.requireSession(w, r, cfg)
+	if !ok {
+		return
+	}
+	var in map[string]any
+	if !decodeBody(w, r, &in) {
+		return
+	}
+	if err := s.state.deletePlatformLink(cfg.Title, c.AccountID, platformNintendoSwitchAccount); err != nil {
+		unavailable(w)
+		return
+	}
+	_ = s.state.deletePlatformLink(cfg.Title, c.AccountID, platformNintendoSwitchPID)
+	success(w, map[string]any{})
+}
+
+func (s *server) attributeInstall(w http.ResponseWriter, r *http.Request, cfg titleConfig) {
+	if _, ok := s.requireSession(w, r, cfg); !ok {
+		return
+	}
+	var in map[string]any
+	if !decodeBody(w, r, &in) {
+		return
+	}
+	success(w, map[string]any{})
+}
+
+func (s *server) getTelemetryIngestionConfig(w http.ResponseWriter, r *http.Request, cfg titleConfig) {
+	var in map[string]any
+	if !decodeBody(w, r, &in) {
+		return
+	}
+	success(w, map[string]any{
+		"TenantId":                 cfg.Title,
+		"IngestionKey":             "",
+		"TelemetryJwtHeaderKey":    "",
+		"TelemetryJwtHeaderPrefix": "",
+	})
+}
+
 func (s *server) loginWithXbox(w http.ResponseWriter, r *http.Request, cfg titleConfig) {
 	var in struct {
 		TitleID               string      `json:"TitleId"`
@@ -841,6 +927,7 @@ func (s *server) executeCloudScript(w http.ResponseWriter, r *http.Request, cfg 
 		result = true
 
 	default:
+		log.Printf("[playfab] title=%s ExecuteCloudScript unsupported function=%q", cfg.Title, in.FunctionName)
 		failure(w, 400, "CloudScriptNotFound", 1072, "Unsupported CloudScript function.")
 		return
 	}
