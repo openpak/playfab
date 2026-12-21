@@ -23,9 +23,32 @@ type infoParams struct {
 // All game data is local to this new service. Empty collections mean no local
 // grants or records; never import or fabricate Microsoft purchases or friends.
 func combinedInfo(in infoParams, p titlePlayer, id identity, created bool, now time.Time, linkedAccounts []map[string]any) map[string]any {
-	account := map[string]any{"PlayFabId": p.PlayFabID, "Created": p.Created,
-		"NintendoSwitchAccountInfo": map[string]string{"NintendoSwitchAccountSubjectId": id.BaasUserID},
-		"TitleInfo":                 map[string]any{"TitlePlayerAccount": entityKey{p.EntityID, "title_player_account"}, "Created": p.Created, "FirstLogin": p.Created, "LastLogin": now, "DisplayName": id.Nickname}}
+	account := map[string]any{
+		"PlayFabId": p.PlayFabID,
+		"Created":   p.Created,
+		"TitleInfo": map[string]any{
+			"TitlePlayerAccount": entityKey{p.EntityID, "title_player_account"},
+			"Created":            p.Created,
+			"FirstLogin":         p.Created,
+			"LastLogin":          now,
+			"DisplayName":        id.Nickname,
+		},
+	}
+	for _, la := range linkedAccounts {
+		plat, _ := la["Platform"].(string)
+		uid, _ := la["PlatformUserId"].(string)
+		if uid == "" {
+			continue
+		}
+		switch plat {
+		case platformNintendoSwitchAccount:
+			account["NintendoSwitchAccountInfo"] = map[string]string{"NintendoSwitchAccountSubjectId": uid}
+		case platformXboxLive:
+			account["XboxInfo"] = map[string]string{"XboxUserId": uid}
+		case platformCustomID:
+			account["CustomIdInfo"] = map[string]string{"CustomId": uid}
+		}
+	}
 	// AccountInfo is always retrieved in GetPlayerCombinedInfoResultPayload.
 	out := map[string]any{"AccountInfo": account}
 	for name, requested := range map[string]bool{"CharacterInventories": in.GetCharacterInventories, "CharacterList": in.GetCharacterList, "PlayerStatistics": in.GetPlayerStatistics, "UserInventory": in.GetUserInventory} {

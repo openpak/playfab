@@ -12,7 +12,7 @@ func TestMinecraftBedrockCustomHostMasterEntityCatalogAndLobby(t *testing.T) {
 	s, _, _ := testServiceWithApp(t, minecraftApplication)
 
 	// 1. Login via custom host b980a380.minecraft.playfabapi.com.
-	loginBody := `{"TitleId":"20CA2","IdentityToken":"tok-mc","CreateAccount":true}`
+	loginBody := `{"TitleId":"20CA2","IdentityToken":"proven-nintendo-token","CreateAccount":true}`
 	rec := callHost(s, minecraftCustomHost, "/Client/LoginWithNintendoServiceAccount", loginBody, nil)
 	if rec.Code != 200 {
 		t.Fatalf("custom host login: %d %s", rec.Code, rec.Body.String())
@@ -106,9 +106,147 @@ func TestMinecraftBedrockCustomHostMasterEntityCatalogAndLobby(t *testing.T) {
 		t.Fatalf("LeaveLobby: %d %s", rec.Code, rec.Body.String())
 	}
 
-	// 6. LoginWithCustomID works for device-scoped Bedrock bootstrap.
-	rec = callHost(s, minecraftCustomHost, "/Client/LoginWithCustomID", `{"TitleId":"20CA2","CustomId":"dev-switch-1","CreateAccount":true}`, nil)
+	// 6. LoginWithCustomID works for device-scoped Bedrock bootstrap and does not fabricate NintendoSwitchAccountInfo.
+	rec = callHost(s, minecraftCustomHost, "/Client/LoginWithCustomID", `{"TitleId":"20CA2","CustomId":"dev-switch-1","CreateAccount":true,"InfoRequestParameters":{"GetUserAccountInfo":true}}`, nil)
 	if rec.Code != 200 {
 		t.Fatalf("LoginWithCustomID: %d %s", rec.Code, rec.Body.String())
+	}
+	var customLR struct {
+		Data loginResult `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &customLR); err != nil {
+		t.Fatalf("decode custom login: %v", err)
+	}
+	customAcctInfo, _ := customLR.Data.InfoResultPayload["AccountInfo"].(map[string]any)
+	if _, hasNSA := customAcctInfo["NintendoSwitchAccountInfo"]; hasNSA {
+		t.Fatalf("LoginWithCustomID must not fabricate NintendoSwitchAccountInfo: %v", customAcctInfo)
+	}
+	customInfo, _ := customAcctInfo["CustomIdInfo"].(map[string]any)
+	if customInfo["CustomId"] != "dev-switch-1" {
+		t.Fatalf("LoginWithCustomID missing CustomIdInfo: %v", customAcctInfo)
+	}
+}
+
+func TestMinecraftBedrockXboxAccountInfoMatchesRealSwitchLink(t *testing.T) {
+	s, _, _ := testServiceWithApp(t, minecraftApplication)
+
+	xblMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/internal/v1/xsts/verify" || r.Header.Get("X-Internal-Key") != "xbl-key" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		var req struct {
+			XboxToken string `json:"xbox_token"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		switch req.XboxToken {
+		case "XBL3.0 x=uhs1;unlinked-xbl":
+			_ = json.NewEncoder(w).Encode(xblIdentity{
+				AccountID: "acct-unlinked",
+				XUID:      "2535412345678999",
+				Gamertag:  "FreshSteve",
+			})
+		case "XBL3.0 x=uhs1;linked-xbl":
+			// Matches testServiceWithApp default identity AccountID ("acc-4") and BaasUserID ("aaaa").
+			_ = json.NewEncoder(w).Encode(xblIdentity{
+				AccountID: "acc-4",
+				XUID:      "2535412345678901",
+				Gamertag:  "LinkedSteve",
+			})
+		default:
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	defer xblMock.Close()
+	s.xbl = newXBLClient(xblMock.URL, "xbl-key")
+
+	// 1. Unlinked Xbox login must NOT return NintendoSwitchAccountInfo (would trigger
+	// "Microsoft account already linked to another Nintendo account" on Switch).
+	rec := callHost(s, minecraftHost, "/Client/LoginWithXbox",
+		`{"TitleId":"20CA2","XboxToken":"XBL3.0 x=uhs1;unlinked-xbl","CreateAccount":true,"InfoRequestParameters":{"GetUserAccountInfo":true}}`, nil)
+	if rec.Code != 200 {
+		t.Fatalf("unlinked LoginWithXbox: %d %s", rec.Code, rec.Body.String())
+	}
+	var unlinked struct {
+		Data loginResult `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &unlinked); err != nil {
+		t.Fatalf("decode unlinked login: %v", err)
+	}
+	acctInfo, _ := unlinked.Data.InfoResultPayload["AccountInfo"].(map[string]any)
+	if _, hasNSA := acctInfo["NintendoSwitchAccountInfo"]; hasNSA {
+		t.Fatalf("unlinked LoginWithXbox leaked NintendoSwitchAccountInfo: %v", acctInfo)
+	}
+	xboxInfo, _ := acctInfo["XboxInfo"].(map[string]any)
+	if xboxInfo["XboxUserId"] != "2535412345678999" {
+		t.Fatalf("unlinked LoginWithXbox missing XboxInfo: %v", acctInfo)
+	}
+
+	// Internal entity verify for an unlinked Xbox token must not leak XUID into baas_user_id.
+	vh := s.internalVerifyEntityHandler("secret-key")
+	vreq := httptest.NewRequest(http.MethodPost, "/internal/v1/entity/verify", bytes.NewBufferString(`{"entity_token":"`+unlinked.Data.EntityToken.EntityToken+`"}`))
+	vreq.Header.Set("X-Internal-Key", "secret-key")
+	vrec := httptest.NewRecorder()
+	vh.ServeHTTP(vrec, vreq)
+	if vrec.Code != 200 {
+		t.Fatalf("internal verify unlinked: %d %s", vrec.Code, vrec.Body.String())
+	}
+	var verified map[string]any
+	_ = json.Unmarshal(vrec.Body.Bytes(), &verified)
+	if verified["baas_user_id"] != "" {
+		t.Fatalf("unlinked entity verify leaked baas_user_id=%q", verified["baas_user_id"])
+	}
+	if verified["xuid"] != "2535412345678999" {
+		t.Fatalf("unlinked entity verify xuid=%q, want 2535412345678999", verified["xuid"])
+	}
+
+	// 2. When the OpenPak account IS linked to a Nintendo Switch Account, LoginWithXbox
+	// returns the real NintendoSwitchAccountSubjectId (not the XUID) and internal verify
+	// resolves that same real baas_user_id.
+	rec = callHost(s, minecraftHost, "/Client/LoginWithNintendoServiceAccount",
+		`{"TitleId":"20CA2","IdentityToken":"proven-nintendo-token","CreateAccount":true,"InfoRequestParameters":{"GetUserAccountInfo":true}}`, nil)
+	if rec.Code != 200 {
+		t.Fatalf("NSA login: %d %s", rec.Code, rec.Body.String())
+	}
+	var nsaLogin struct {
+		Data loginResult `json:"data"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &nsaLogin)
+	nsaInfo, _ := nsaLogin.Data.InfoResultPayload["AccountInfo"].(map[string]any)["NintendoSwitchAccountInfo"].(map[string]any)
+	wantBaas, _ := nsaInfo["NintendoSwitchAccountSubjectId"].(string)
+	if wantBaas == "" {
+		t.Fatalf("NSA login missing NintendoSwitchAccountSubjectId: %v", nsaLogin.Data.InfoResultPayload)
+	}
+
+	rec = callHost(s, minecraftHost, "/Client/LoginWithXbox",
+		`{"TitleId":"20CA2","XboxToken":"XBL3.0 x=uhs1;linked-xbl","CreateAccount":true,"InfoRequestParameters":{"GetUserAccountInfo":true}}`, nil)
+	if rec.Code != 200 {
+		t.Fatalf("linked LoginWithXbox: %d %s", rec.Code, rec.Body.String())
+	}
+	var linked struct {
+		Data loginResult `json:"data"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &linked)
+	linkedAcctInfo, _ := linked.Data.InfoResultPayload["AccountInfo"].(map[string]any)
+	linkedNSA, _ := linkedAcctInfo["NintendoSwitchAccountInfo"].(map[string]any)
+	if linkedNSA["NintendoSwitchAccountSubjectId"] != wantBaas {
+		t.Fatalf("linked LoginWithXbox NintendoSwitchAccountSubjectId=%q, want %q", linkedNSA["NintendoSwitchAccountSubjectId"], wantBaas)
+	}
+	linkedXbox, _ := linkedAcctInfo["XboxInfo"].(map[string]any)
+	if linkedXbox["XboxUserId"] != "2535412345678901" {
+		t.Fatalf("linked LoginWithXbox XboxUserId=%q, want 2535412345678901", linkedXbox["XboxUserId"])
+	}
+
+	vreq = httptest.NewRequest(http.MethodPost, "/internal/v1/entity/verify", bytes.NewBufferString(`{"entity_token":"`+linked.Data.EntityToken.EntityToken+`"}`))
+	vreq.Header.Set("X-Internal-Key", "secret-key")
+	vrec = httptest.NewRecorder()
+	vh.ServeHTTP(vrec, vreq)
+	if vrec.Code != 200 {
+		t.Fatalf("internal verify linked: %d %s", vrec.Code, vrec.Body.String())
+	}
+	verified = map[string]any{}
+	_ = json.Unmarshal(vrec.Body.Bytes(), &verified)
+	if verified["baas_user_id"] != wantBaas {
+		t.Fatalf("linked entity verify baas_user_id=%q, want %q", verified["baas_user_id"], wantBaas)
 	}
 }

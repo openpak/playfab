@@ -888,13 +888,20 @@ func (s *server) internalVerifyEntityHandler(internalKey string) http.HandlerFun
 			return
 		}
 		xuid := ""
+		nsaID := ""
 		if links, err := s.state.listPlatformLinks(c.TitleID, c.AccountID); err == nil {
 			for _, l := range links {
-				if l.Platform == platformXboxLive {
+				switch l.Platform {
+				case platformXboxLive:
 					xuid = l.PlatformUserID
-					break
+				case platformNintendoSwitchAccount:
+					nsaID = l.PlatformUserID
 				}
 			}
+		}
+		baasUserID := nsaID
+		if baasUserID == "" && c.BaasUserID != "" && c.BaasUserID != xuid && !strings.HasPrefix(c.BaasUserID, "custom:") {
+			baasUserID = c.BaasUserID
 		}
 		displayName := s.roomStore().getDisplayName(c.TitleID, c.Subject)
 		if displayName == "" {
@@ -906,7 +913,7 @@ func (s *server) internalVerifyEntityHandler(internalKey string) http.HandlerFun
 			"entity_id":    c.EntityID,
 			"entity_type":  c.entityType(),
 			"title_id":     c.TitleID,
-			"baas_user_id": c.BaasUserID,
+			"baas_user_id": baasUserID,
 			"pid":          strconv.FormatUint(c.PID, 10),
 			"xuid":         xuid,
 			"display_name": displayName,
