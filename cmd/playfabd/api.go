@@ -37,6 +37,8 @@ type server struct {
 	pubsub        *pubsubHub
 	roomcodesOnce sync.Once
 	roomcodes     *roomcodeStore
+	memStatsOnce  sync.Once
+	memStats      *playerStatsMemStore
 	pubKeyOnce    sync.Once
 	pubKeyB64     string
 	pubKeyMod     string
@@ -201,6 +203,26 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.updateUserPublisherData(rec, r, cfg)
 	case "/Client/WritePlayerEvent":
 		s.writePlayerEvent(rec, r, cfg)
+	case "/Client/WriteTitleEvent":
+		s.writeTitleEvent(rec, r, cfg)
+	case "/Client/GetTime":
+		s.getTime(rec, r, cfg)
+	case "/Client/GetAccountInfo":
+		s.getAccountInfo(rec, r, cfg)
+	case "/Client/GetPlayerCombinedInfo":
+		s.getPlayerCombinedInfo(rec, r, cfg)
+	case "/Client/GetPlayerStatistics":
+		s.getPlayerStatistics(rec, r, cfg)
+	case "/Client/UpdatePlayerStatistics":
+		s.updatePlayerStatistics(rec, r, cfg)
+	case "/Client/ConsumeItem":
+		s.consumeItem(rec, r, cfg)
+	case "/Client/PayForPurchase":
+		s.payForPurchase(rec, r, cfg)
+	case "/Client/RegisterPlayFabUser", "/Client/LoginWithEmailAddress", "/Client/LoginWithPlayFab", "/Client/SendAccountRecoveryEmail":
+		s.emailAuthDisabled(rec, r, cfg)
+	case "/Client/AddUsernamePassword":
+		s.addUsernamePasswordDisabled(rec, r, cfg)
 	case "/Client/LinkXboxAccount":
 		s.linkXboxAccount(rec, r, cfg)
 	case "/Client/UnlinkXboxAccount":
@@ -438,6 +460,35 @@ func (s *server) login(w http.ResponseWriter, r *http.Request, cfg titleConfig) 
 		SettingsForUser: map[string]bool{"GatherDeviceInfo": false, "GatherFocusInfo": false, "NeedsAttribution": false}}
 	if in.InfoRequestParameters != nil {
 		payload := combinedInfo(*in.InfoRequestParameters, p, id, created, now, s.buildLinkedAccounts(cfg.Title, id.AccountID, id.Nickname))
+		if in.InfoRequestParameters.GetTitleData {
+			td := map[string]any{}
+			for k, v := range s.titleDataFor(cfg, in.InfoRequestParameters.TitleDataKeys) {
+				td[k] = v
+			}
+			payload["TitleData"] = td
+		}
+		if in.InfoRequestParameters.GetUserData {
+			if records, err := s.state.getUserData(cfg.Title, id.AccountID, in.InfoRequestParameters.UserDataKeys, false); err == nil {
+				ud := make(map[string]any, len(records))
+				for k, rec := range records {
+					if len(in.InfoRequestParameters.UserDataKeys) == 0 && isInternalUserDataKey(k) {
+						continue
+					}
+					ud[k] = rec
+				}
+				payload["UserData"] = ud
+				payload["UserDataVersion"] = len(ud)
+			}
+		}
+		if in.InfoRequestParameters.GetPlayerStatistics {
+			if stats, err := s.loadPlayerStats(cfg.Title, id.AccountID, in.InfoRequestParameters.PlayerStatisticNames, nil); err == nil {
+				list := make([]any, 0, len(stats))
+				for _, st := range stats {
+					list = append(list, st)
+				}
+				payload["PlayerStatistics"] = list
+			}
+		}
 		if in.InfoRequestParameters.GetUserInventory || in.InfoRequestParameters.GetUserVirtualCurrency {
 			if rt, ok := s.rewardsFor(cfg); ok {
 				if inv, vc, err := buildRewardsInventory(r.Context(), rt, id.BaasUserID); err == nil {

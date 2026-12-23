@@ -20,9 +20,10 @@ type infoParams struct {
 	ProfileConstraints      map[string]bool
 }
 
-// All game data is local to this new service. Empty collections mean no local
-// grants or records; never import or fabricate Microsoft purchases or friends.
-func combinedInfo(in infoParams, p titlePlayer, id identity, created bool, now time.Time, linkedAccounts []map[string]any) map[string]any {
+// buildAccountInfo returns the PlayFab UserAccountInfo object for a local title
+// player, matching both GetPlayerCombinedInfoResultPayload.AccountInfo and
+// GetAccountInfoResult.AccountInfo.
+func buildAccountInfo(p titlePlayer, displayName string, now time.Time, linkedAccounts []map[string]any, includePrivate bool) map[string]any {
 	account := map[string]any{
 		"PlayFabId": p.PlayFabID,
 		"Created":   p.Created,
@@ -31,8 +32,11 @@ func combinedInfo(in infoParams, p titlePlayer, id identity, created bool, now t
 			"Created":            p.Created,
 			"FirstLogin":         p.Created,
 			"LastLogin":          now,
-			"DisplayName":        id.Nickname,
+			"DisplayName":        displayName,
 		},
+	}
+	if includePrivate {
+		account["PrivateInfo"] = map[string]any{}
 	}
 	for _, la := range linkedAccounts {
 		plat, _ := la["Platform"].(string)
@@ -49,6 +53,13 @@ func combinedInfo(in infoParams, p titlePlayer, id identity, created bool, now t
 			account["CustomIdInfo"] = map[string]string{"CustomId": uid}
 		}
 	}
+	return account
+}
+
+// All game data is local to this new service. Empty collections mean no local
+// grants or records; never import or fabricate Microsoft purchases or friends.
+func combinedInfo(in infoParams, p titlePlayer, id identity, created bool, now time.Time, linkedAccounts []map[string]any) map[string]any {
+	account := buildAccountInfo(p, id.Nickname, now, linkedAccounts, false)
 	// AccountInfo is always retrieved in GetPlayerCombinedInfoResultPayload.
 	out := map[string]any{"AccountInfo": account}
 	for name, requested := range map[string]bool{"CharacterInventories": in.GetCharacterInventories, "CharacterList": in.GetCharacterList, "PlayerStatistics": in.GetPlayerStatistics, "UserInventory": in.GetUserInventory} {

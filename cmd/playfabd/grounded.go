@@ -336,27 +336,10 @@ func (s *server) getTitleData(w http.ResponseWriter, r *http.Request, cfg titleC
 	var in struct {
 		Keys []string `json:"Keys"`
 	}
-	if !decodeBody(w, r, &in) {
+	if !decodeOptionalBody(w, r, &in) {
 		return
 	}
-	data := map[string]string{}
-	if cfg.Title == doomTitle {
-		defaults := map[string]string{
-			"CuratedCollectionID":     "featured",
-			"CertCuratedCollectionID": "featured",
-			"IntCuratedCollectionID":  "featured",
-		}
-		if len(in.Keys) == 0 {
-			data = defaults
-		} else {
-			for _, k := range in.Keys {
-				if v, ok := defaults[k]; ok {
-					data[k] = v
-				}
-			}
-		}
-	}
-	success(w, map[string]any{"Data": data})
+	success(w, map[string]any{"Data": s.titleDataFor(cfg, in.Keys)})
 }
 
 func (s *server) getUserReadOnlyData(w http.ResponseWriter, r *http.Request, cfg titleConfig) {
@@ -403,6 +386,13 @@ func (s *server) getUserData(w http.ResponseWriter, r *http.Request, cfg titleCo
 	if err != nil {
 		unavailable(w)
 		return
+	}
+	if len(in.Keys) == 0 {
+		for k := range records {
+			if isInternalUserDataKey(k) {
+				delete(records, k)
+			}
+		}
 	}
 	success(w, map[string]any{
 		"Data":        records,
@@ -1044,6 +1034,12 @@ func (s *server) executeCloudScript(w http.ResponseWriter, r *http.Request, cfg 
 		result = map[string]any{"success": true}
 
 	default:
+		if cfg.Title == superAnimalRoyaleTitle {
+			if sarResult, handled := s.executeSARCloudScript(cfg, c, in.FunctionName, params, s.now().UTC()); handled {
+				result = sarResult
+				break
+			}
+		}
 		log.Printf("[playfab] title=%s ExecuteCloudScript unsupported function=%q", cfg.Title, in.FunctionName)
 		failure(w, 400, "CloudScriptNotFound", 1072, "Unsupported CloudScript function.")
 		return
