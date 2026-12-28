@@ -72,9 +72,17 @@ func TestMinecraftBedrockCustomHostMasterEntityCatalogAndLobby(t *testing.T) {
 	if rec.Code != 200 || !bytes.Contains(rec.Body.Bytes(), []byte(`"mc_pref"`)) {
 		t.Fatalf("GetUserPublisherData: %d %s", rec.Code, rec.Body.String())
 	}
+	entHdr := map[string]string{"X-EntityToken": lr.Data.EntityToken.EntityToken}
+	rec = callHost(s, minecraftHost, "/Client/GetUserPublisherData", `{}`, entHdr)
+	if rec.Code != 200 || !bytes.Contains(rec.Body.Bytes(), []byte(`"mc_pref"`)) {
+		t.Fatalf("GetUserPublisherData with X-EntityToken: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = callHost(s, minecraftHost, "/Client/WritePlayerEvent", `{"EventName":"mc_boot","Body":{}}`, entHdr)
+	if rec.Code != 200 || !bytes.Contains(rec.Body.Bytes(), []byte(`"EventId"`)) {
+		t.Fatalf("WritePlayerEvent with X-EntityToken: %d %s", rec.Code, rec.Body.String())
+	}
 
 	// 5. PlayFab Multiplayer Lobby SDK create -> find -> get -> update -> leave.
-	entHdr := map[string]string{"X-EntityToken": lr.Data.EntityToken.EntityToken}
 	rec = callHost(s, minecraftHost, "/Lobby/CreateLobby", `{"AccessPolicy":"Public","MaxPlayers":8,"SearchData":{"string_key1":"Bedrock"}}`, entHdr)
 	if rec.Code != 200 {
 		t.Fatalf("CreateLobby: %d %s", rec.Code, rec.Body.String())
@@ -100,6 +108,10 @@ func TestMinecraftBedrockCustomHostMasterEntityCatalogAndLobby(t *testing.T) {
 	rec = callHost(s, minecraftHost, "/Catalog/Search", `{"Count":10}`, entHdr)
 	if rec.Code != 200 {
 		t.Fatalf("Catalog/Search: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = callHost(s, minecraftHost, "/Catalog/Search", `{"Count":true,"Top":10,"Filter":"contentType eq 'PersonaDurable'"}`, entHdr)
+	if rec.Code != 200 {
+		t.Fatalf("Catalog/Search boolean Count: %d %s", rec.Code, rec.Body.String())
 	}
 	rec = callHost(s, minecraftHost, "/Lobby/LeaveLobby", `{"LobbyId":"`+cr.Data.LobbyID+`"}`, entHdr)
 	if rec.Code != 200 {

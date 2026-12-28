@@ -194,8 +194,18 @@ func (s *server) getTitlePublicKey(w http.ResponseWriter, r *http.Request, cfg t
 	})
 }
 
+// requireSessionOrEntity accepts either X-EntityToken (used by Minecraft Bedrock
+// Switch on /Client/GetUserPublisherData and /Client/WritePlayerEvent) or a
+// session ticket (X-Authorization / X-Authentication).
+func (s *server) requireSessionOrEntity(w http.ResponseWriter, r *http.Request, cfg titleConfig) (credential, bool) {
+	if len(r.Header.Values("X-EntityToken")) > 0 {
+		return s.requireEntity(w, r, cfg)
+	}
+	return s.requireSession(w, r, cfg)
+}
+
 func (s *server) getUserPublisherData(w http.ResponseWriter, r *http.Request, cfg titleConfig) {
-	c, ok := s.requireSession(w, r, cfg)
+	c, ok := s.requireSessionOrEntity(w, r, cfg)
 	if !ok {
 		return
 	}
@@ -239,7 +249,7 @@ func (s *server) getUserPublisherData(w http.ResponseWriter, r *http.Request, cf
 }
 
 func (s *server) updateUserPublisherData(w http.ResponseWriter, r *http.Request, cfg titleConfig) {
-	c, ok := s.requireSession(w, r, cfg)
+	c, ok := s.requireSessionOrEntity(w, r, cfg)
 	if !ok {
 		return
 	}
@@ -271,7 +281,7 @@ func (s *server) updateUserPublisherData(w http.ResponseWriter, r *http.Request,
 }
 
 func (s *server) writePlayerEvent(w http.ResponseWriter, r *http.Request, cfg titleConfig) {
-	if _, ok := s.requireSession(w, r, cfg); !ok {
+	if _, ok := s.requireSessionOrEntity(w, r, cfg); !ok {
 		return
 	}
 	var in map[string]any
@@ -288,17 +298,24 @@ func (s *server) catalogSearch(w http.ResponseWriter, r *http.Request, cfg title
 	if !ok {
 		return
 	}
-	var in struct {
-		Search string `json:"Search"`
-		Filter string `json:"Filter"`
-		Count  int    `json:"Count"`
-	}
+	var in map[string]any
 	if !decodeOptionalBody(w, r, &in) {
 		return
 	}
-	items := s.rewardsCatalogV2Items(r.Context(), cfg, c, in.Search)
-	if in.Count > 0 && len(items) > in.Count {
-		items = items[:in.Count]
+	search, _ := in["Search"].(string)
+	if search == "" {
+		search, _ = in["search"].(string)
+	}
+	limit := 0
+	for _, k := range []string{"Top", "top", "Count", "count"} {
+		if f, ok := in[k].(float64); ok && int(f) > 0 {
+			limit = int(f)
+			break
+		}
+	}
+	items := s.rewardsCatalogV2Items(r.Context(), cfg, c, search)
+	if limit > 0 && len(items) > limit {
+		items = items[:limit]
 	}
 	success(w, map[string]any{
 		"Items":             items,
