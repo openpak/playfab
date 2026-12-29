@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -21,6 +22,15 @@ import (
 	"openpak/playfab/internal/party"
 	"openpak/playfab/internal/routing"
 )
+
+func xblInternalKey(fallback string) string {
+	for _, k := range []string{"XBL_INTERNAL_KEY", "WEBSITE_INTERNAL_KEY"} {
+		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+			return v
+		}
+	}
+	return fallback
+}
 
 func env(name, fallback string) string {
 	if v := os.Getenv(name); v != "" {
@@ -55,7 +65,7 @@ func main() {
 	s := &server{
 		state:   state,
 		ids:     newIdentityClient(env("NX_INTERNAL_URL", "http://127.0.0.1:20070"), key),
-		xbl:     newXBLClient(os.Getenv("XBL_INTERNAL_URL"), env("XBL_INTERNAL_KEY", key)),
+		xbl:     newXBLClient(os.Getenv("XBL_INTERNAL_URL"), xblInternalKey(key)),
 		now:     time.Now,
 		rooms:   newGameRoomStore(),
 		titles:  defaultTitles(),

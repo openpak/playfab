@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -68,7 +69,16 @@ func (c *xblClient) verifyXSTS(ctx context.Context, xboxToken string) (xblIdenti
 	defer resp.Body.Close()
 	switch resp.StatusCode {
 	case http.StatusOK:
-	case http.StatusUnauthorized, http.StatusBadRequest:
+	case http.StatusUnauthorized:
+		var errBody struct {
+			Error string `json:"error"`
+		}
+		if json.NewDecoder(io.LimitReader(resp.Body, 4<<10)).Decode(&errBody) == nil && errBody.Error == "unauthorized" {
+			log.Printf("[playfab] xbl internal verify rejected X-Internal-Key (check XBL_INTERNAL_KEY / WEBSITE_INTERNAL_KEY)")
+			return out, errXBLUnavailable
+		}
+		return out, errXBLInvalid
+	case http.StatusBadRequest:
 		return out, errXBLInvalid
 	case http.StatusForbidden:
 		return out, errLocked

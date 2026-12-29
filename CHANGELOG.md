@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fall back `XBL_INTERNAL_KEY` to `WEBSITE_INTERNAL_KEY` (matching `openpak/xbl`'s internal listener default) before `NX_INTERNAL_KEY`, and treat `401 {"error":"unauthorized"}` from `openpak/xbl` `/internal/v1/xsts/verify` as `ServiceUnavailable` with a clear server log instead of masking key mismatches as `InvalidXboxLiveToken`.
 - Accept `X-EntityToken` (alongside `X-Authorization`/`X-Authentication`) on `/Client/GetUserPublisherData`, `/Client/UpdateUserPublisherData`, and `/Client/WritePlayerEvent`, and accept Economy v2 boolean `Count` / integer `Top` fields on `/Catalog/Search` to match Minecraft Bedrock Switch `v1.26.71` requests.
 - Populate `InfoResultPayload.AccountInfo.NintendoSwitchAccountInfo`, `XboxInfo`, and `CustomIdInfo` from the account's actual `playfab_platform_links` rows (instead of copying synthetic XUID / `custom:` values into `NintendoSwitchAccountSubjectId`), and resolve real `baas_user_id` in `/internal/v1/entity/verify` so Minecraft Bedrock Switch `LoginWithXbox` no longer triggers the "Microsoft account already linked to another Nintendo account" error.
 - DOOM + DOOM II (`A0C71`, `cmd/playfabd/grounded.go`, `openpak/prds#659`): return `CuratedCollectionID: "featured"` (plus `CertCuratedCollectionID` and `IntCuratedCollectionID`) from `/Client/GetTitleData` so DOOM + DOOM II's Switch mod manager (`bnetModManagerNX::LoadRequiredModUpdateInfo`) resolves the OpenDoom curated list and advances queued WAD downloads.

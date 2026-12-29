@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -260,5 +262,41 @@ func TestMinecraftBedrockXboxAccountInfoMatchesRealSwitchLink(t *testing.T) {
 	_ = json.Unmarshal(vrec.Body.Bytes(), &verified)
 	if verified["baas_user_id"] != wantBaas {
 		t.Fatalf("linked entity verify baas_user_id=%q, want %q", verified["baas_user_id"], wantBaas)
+	}
+}
+
+func TestXBLInternalKeyFallbackAndAuthError(t *testing.T) {
+	t.Setenv("XBL_INTERNAL_KEY", "")
+	t.Setenv("WEBSITE_INTERNAL_KEY", "")
+	if got := xblInternalKey("nx-key"); got != "nx-key" {
+		t.Fatalf("fallback without XBL/WEBSITE keys = %q, want nx-key", got)
+	}
+	t.Setenv("WEBSITE_INTERNAL_KEY", "web-key")
+	if got := xblInternalKey("nx-key"); got != "web-key" {
+		t.Fatalf("fallback with WEBSITE_INTERNAL_KEY = %q, want web-key", got)
+	}
+	t.Setenv("XBL_INTERNAL_KEY", "xbl-key")
+	if got := xblInternalKey("nx-key"); got != "xbl-key" {
+		t.Fatalf("explicit XBL_INTERNAL_KEY = %q, want xbl-key", got)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Internal-Key") != "web-key" {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"invalid_token"}`))
+	}))
+	defer srv.Close()
+
+	badKeyClient := newXBLClient(srv.URL, "wrong-key")
+	if _, err := badKeyClient.verifyXSTS(context.Background(), "XBL3.0 x=u;tok"); !errors.Is(err, errXBLUnavailable) {
+		t.Fatalf("mismatched internal key error = %v, want errXBLUnavailable", err)
+	}
+	goodKeyClient := newXBLClient(srv.URL, "web-key")
+	if _, err := goodKeyClient.verifyXSTS(context.Background(), "XBL3.0 x=u;tok"); !errors.Is(err, errXBLInvalid) {
+		t.Fatalf("invalid user token error = %v, want errXBLInvalid", err)
 	}
 }

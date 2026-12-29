@@ -55,7 +55,7 @@ GOWORK=off go build ./cmd/playfabd
 | `NX_INTERNAL_URL` | `http://127.0.0.1:20070` |
 | `NX_INTERNAL_KEY` | Required; same key as nx-baas. `OPENPAK_INTERNAL_KEY` is a fallback. |
 | `XBL_INTERNAL_URL` | Optional; `openpak/xbl` internal URL (e.g. `http://127.0.0.1:23513`) for `LinkXboxAccount` / `LoginWithXbox` XSTS verification |
-| `XBL_INTERNAL_KEY` | Optional; `X-Internal-Key` for `openpak/xbl` (defaults to `NX_INTERNAL_KEY`) |
+| `XBL_INTERNAL_KEY` | Optional; `X-Internal-Key` for `openpak/xbl` (defaults to `WEBSITE_INTERNAL_KEY`, then `NX_INTERNAL_KEY`) |
 | `PLAYFAB_PARTY_ADDR` | Optional; UDP listen address for the embedded PlayFab Party DTLS/XRNM relay (e.g. `:22653`) |
 | `PLAYFAB_PARTY_HOST` | Required when `PLAYFAB_PARTY_ADDR` is set; reachable hostname or IPv4 advertised in `POST /Party/RequestParty` |
 | `PLAYFAB_PARTY_CERT_DIR` | Optional; directory to persist the relay's self-signed DTLS X.509 certificate (`party-dtls.pem`/`party-dtls.key`) |
