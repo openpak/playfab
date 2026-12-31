@@ -233,9 +233,9 @@ func TestMinecraftBedrockXboxAccountInfoMatchesRealSwitchLink(t *testing.T) {
 	}
 
 	rec = callHost(s, minecraftHost, "/Client/LoginWithXbox",
-		`{"TitleId":"20CA2","XboxToken":"XBL3.0 x=uhs1;linked-xbl","CreateAccount":true,"InfoRequestParameters":{"GetUserAccountInfo":true}}`, nil)
+		`{"TitleId":"20ca2","XboxToken":"XBL3.0 x=uhs1;linked-xbl","CreateAccount":true,"InfoRequestParameters":{"GetUserAccountInfo":true}}`, nil)
 	if rec.Code != 200 {
-		t.Fatalf("linked LoginWithXbox: %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("linked LoginWithXbox (lowercase TitleId): %d %s", rec.Code, rec.Body.String())
 	}
 	var linked struct {
 		Data loginResult `json:"data"`

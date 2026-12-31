@@ -674,7 +674,7 @@ func (s *server) loginWithXbox(w http.ResponseWriter, r *http.Request, cfg title
 	if !decodeBody(w, r, &in) {
 		return
 	}
-	if in.TitleID != "" && in.TitleID != cfg.Title {
+	if in.TitleID != "" && !strings.EqualFold(in.TitleID, cfg.Title) {
 		failure(w, 400, "InvalidTitleId", 1004, "TitleId does not match this host.")
 		return
 	}

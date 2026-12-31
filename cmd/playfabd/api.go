@@ -405,7 +405,7 @@ func (s *server) login(w http.ResponseWriter, r *http.Request, cfg titleConfig) 
 	if !decodeBody(w, r, &in) {
 		return
 	}
-	if in.TitleID != cfg.Title {
+	if !strings.EqualFold(in.TitleID, cfg.Title) {
 		failure(w, 400, "InvalidTitleId", 1004, "TitleId does not match this host.")
 		return
 	}
