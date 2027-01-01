@@ -938,6 +938,113 @@ func (s *server) internalVerifyEntityHandler(internalKey string) http.HandlerFun
 	}
 }
 
+func (s *server) resolveTitleID(raw string) string {
+	t := strings.TrimSpace(raw)
+	if t == "" {
+		return ""
+	}
+	for _, cfg := range s.titles {
+		if strings.EqualFold(cfg.Title, t) {
+			return cfg.Title
+		}
+	}
+	return strings.ToUpper(t)
+}
+
+func normalizePlatformName(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "xboxlive", "xbox", "xbl":
+		return platformXboxLive
+	case "nintendoswitchaccount", "nintendo", "nsa":
+		return platformNintendoSwitchAccount
+	case "custom", "customid":
+		return platformCustomID
+	default:
+		return ""
+	}
+}
+
+// internalPlatformLinkHandler serves POST /internal/v1/platform-link on the
+// internal listener so trusted OpenPak backends (such as openpak/minecraft-bedrock
+// handling POST /api/v1.0/account/nintendo, /account/xbox, and /account/nintendo/unlink)
+// persist or remove platform links in playfab_platform_links.
+func (s *server) internalPlatformLinkHandler(internalKey string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if internalKey == "" {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "internal linking disabled"})
+			return
+		}
+		got := r.Header.Get("X-Internal-Key")
+		if len(got) != len(internalKey) || subtle.ConstantTimeCompare([]byte(got), []byte(internalKey)) != 1 {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+			return
+		}
+		var in struct {
+			TitleID        string `json:"title_id"`
+			AccountID      string `json:"account_id"`
+			Platform       string `json:"platform"`
+			PlatformUserID string `json:"platform_user_id"`
+			DisplayName    string `json:"display_name"`
+			Unlink         bool   `json:"unlink"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(&in); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_json"})
+			return
+		}
+		titleID := s.resolveTitleID(in.TitleID)
+		accountID := strings.TrimSpace(in.AccountID)
+		platform := normalizePlatformName(in.Platform)
+		if titleID == "" || accountID == "" || platform == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "title_id, account_id, and valid platform are required"})
+			return
+		}
+		if in.Unlink {
+			if err := s.state.deletePlatformLink(titleID, accountID, platform); err != nil {
+				writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "unlink_failed"})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":         true,
+				"unlinked":   true,
+				"title_id":   titleID,
+				"account_id": accountID,
+				"platform":   platform,
+			})
+			return
+		}
+		platformUserID := strings.TrimSpace(in.PlatformUserID)
+		if platformUserID == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "platform_user_id is required"})
+			return
+		}
+		if existing, exists := s.state.lookupAccountByPlatform(titleID, platform, platformUserID); exists && existing != accountID {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": "already_linked"})
+			return
+		}
+		now := s.now().UTC()
+		p, _, err := s.state.login(titleID, accountID, true, now)
+		if err != nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "player_lookup_failed"})
+			return
+		}
+		if err := s.state.upsertPlatformLink(titleID, accountID, platform, platformUserID, now); err != nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "link_failed"})
+			return
+		}
+		if dn := strings.TrimSpace(in.DisplayName); dn != "" && p.PlayFabID != "" {
+			s.roomStore().setDisplayName(titleID, p.PlayFabID, dn)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":               true,
+			"title_id":         titleID,
+			"account_id":       accountID,
+			"playfab_id":       p.PlayFabID,
+			"platform":         platform,
+			"platform_user_id": platformUserID,
+		})
+	}
+}
+
 func cloneStringMap(in map[string]string) map[string]string {
 	out := make(map[string]string, len(in))
 	for k, v := range in {

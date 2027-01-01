@@ -125,6 +125,7 @@ func main() {
 	})
 	mux.HandleFunc("DELETE /internal/accounts/{id}/data", eraseHandler("playfab", state.erase))
 	mux.HandleFunc("POST /internal/v1/entity/verify", s.internalVerifyEntityHandler(key))
+	mux.HandleFunc("POST /internal/v1/platform-link", s.internalPlatformLinkHandler(key))
 	h := &http.Server{Addr: *health, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	apiListener, err := net.Listen("tcp", *addr)
 	if err != nil {

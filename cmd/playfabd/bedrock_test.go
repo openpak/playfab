@@ -300,3 +300,113 @@ func TestXBLInternalKeyFallbackAndAuthError(t *testing.T) {
 		t.Fatalf("invalid user token error = %v, want errXBLInvalid", err)
 	}
 }
+
+func TestInternalPlatformLinkUpdatesLoginAccountInfo(t *testing.T) {
+	s, _, _ := testServiceWithApp(t, minecraftApplication)
+
+	loginBody := `{"TitleId":"20CA2","IdentityToken":"proven-nintendo-token","CreateAccount":true,"InfoRequestParameters":{"GetUserAccountInfo":true,"GetPlayerProfile":true,"ProfileConstraints":{"ShowLinkedAccounts":true}}}`
+	// 1. Before linking XboxLive, LoginWithNintendoServiceAccount omits XboxInfo.
+	rec := callHost(s, minecraftHost, "/Client/LoginWithNintendoServiceAccount", loginBody, nil)
+	if rec.Code != 200 {
+		t.Fatalf("initial nsa login: %d %s", rec.Code, rec.Body.String())
+	}
+	var before struct {
+		Data struct {
+			EntityToken       entityResult   `json:"EntityToken"`
+			InfoResultPayload map[string]any `json:"InfoResultPayload"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &before); err != nil {
+		t.Fatalf("decode before: %v", err)
+	}
+	acctBefore, _ := before.Data.InfoResultPayload["AccountInfo"].(map[string]any)
+	if _, hasXbox := acctBefore["XboxInfo"]; hasXbox {
+		t.Fatalf("expected no XboxInfo before linking, got %v", acctBefore["XboxInfo"])
+	}
+
+	// 2. Reject bad internal key on /internal/v1/platform-link.
+	lh := s.internalPlatformLinkHandler("secret-key")
+	badReq := httptest.NewRequest(http.MethodPost, "/internal/v1/platform-link", bytes.NewBufferString(`{"title_id":"20ca2","account_id":"acc-1","platform":"XboxLive","platform_user_id":"2535412345678999"}`))
+	badReq.Header.Set("X-Internal-Key", "wrong-key")
+	badRec := httptest.NewRecorder()
+	lh.ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusUnauthorized {
+		t.Fatalf("bad key status = %d, want 401", badRec.Code)
+	}
+
+	// 3. Link XboxLive via /internal/v1/platform-link (lowercase title_id normalized to 20CA2).
+	linkReq := httptest.NewRequest(http.MethodPost, "/internal/v1/platform-link", bytes.NewBufferString(`{"title_id":"20ca2","account_id":"acc-1","platform":"XboxLive","platform_user_id":"2535412345678999","display_name":"BedrockPlayer"}`))
+	linkReq.Header.Set("X-Internal-Key", "secret-key")
+	linkRec := httptest.NewRecorder()
+	lh.ServeHTTP(linkRec, linkReq)
+	if linkRec.Code != http.StatusOK {
+		t.Fatalf("platform-link status = %d %s", linkRec.Code, linkRec.Body.String())
+	}
+
+	// 4. Re-running LoginWithNintendoServiceAccount now includes XboxInfo.XboxUserId.
+	rec = callHost(s, minecraftHost, "/Client/LoginWithNintendoServiceAccount", loginBody, nil)
+	if rec.Code != 200 {
+		t.Fatalf("post-link nsa login: %d %s", rec.Code, rec.Body.String())
+	}
+	var after struct {
+		Data struct {
+			EntityToken       entityResult   `json:"EntityToken"`
+			InfoResultPayload map[string]any `json:"InfoResultPayload"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &after); err != nil {
+		t.Fatalf("decode after: %v", err)
+	}
+	acctAfter, _ := after.Data.InfoResultPayload["AccountInfo"].(map[string]any)
+	xboxInfo, _ := acctAfter["XboxInfo"].(map[string]any)
+	if xboxInfo["XboxUserId"] != "2535412345678999" {
+		t.Fatalf("post-link XboxInfo = %v, want XboxUserId=2535412345678999", acctAfter["XboxInfo"])
+	}
+
+	// 5. /internal/v1/entity/verify now returns the linked XUID too.
+	vh := s.internalVerifyEntityHandler("secret-key")
+	vreq := httptest.NewRequest(http.MethodPost, "/internal/v1/entity/verify", bytes.NewBufferString(`{"entity_token":"`+after.Data.EntityToken.EntityToken+`"}`))
+	vreq.Header.Set("X-Internal-Key", "secret-key")
+	vrec := httptest.NewRecorder()
+	vh.ServeHTTP(vrec, vreq)
+	if vrec.Code != 200 {
+		t.Fatalf("verify after link: %d %s", vrec.Code, vrec.Body.String())
+	}
+	var verified map[string]any
+	_ = json.Unmarshal(vrec.Body.Bytes(), &verified)
+	if verified["xuid"] != "2535412345678999" {
+		t.Fatalf("verify xuid = %v, want 2535412345678999", verified["xuid"])
+	}
+
+	// 6. Linking the same XUID to a different OpenPak account returns 409.
+	conflictReq := httptest.NewRequest(http.MethodPost, "/internal/v1/platform-link", bytes.NewBufferString(`{"title_id":"20CA2","account_id":"acc-other","platform":"XboxLive","platform_user_id":"2535412345678999"}`))
+	conflictReq.Header.Set("X-Internal-Key", "secret-key")
+	conflictRec := httptest.NewRecorder()
+	lh.ServeHTTP(conflictRec, conflictReq)
+	if conflictRec.Code != http.StatusConflict {
+		t.Fatalf("conflict status = %d, want 409 (%s)", conflictRec.Code, conflictRec.Body.String())
+	}
+
+	// 7. Unlinking removes XboxInfo on the next login.
+	unlinkReq := httptest.NewRequest(http.MethodPost, "/internal/v1/platform-link", bytes.NewBufferString(`{"title_id":"20CA2","account_id":"acc-1","platform":"XboxLive","unlink":true}`))
+	unlinkReq.Header.Set("X-Internal-Key", "secret-key")
+	unlinkRec := httptest.NewRecorder()
+	lh.ServeHTTP(unlinkRec, unlinkReq)
+	if unlinkRec.Code != http.StatusOK {
+		t.Fatalf("unlink status = %d %s", unlinkRec.Code, unlinkRec.Body.String())
+	}
+	rec = callHost(s, minecraftHost, "/Client/LoginWithNintendoServiceAccount", loginBody, nil)
+	if rec.Code != 200 {
+		t.Fatalf("post-unlink nsa login: %d %s", rec.Code, rec.Body.String())
+	}
+	var afterUnlink struct {
+		Data struct {
+			InfoResultPayload map[string]any `json:"InfoResultPayload"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &afterUnlink)
+	acctUnlinked, _ := afterUnlink.Data.InfoResultPayload["AccountInfo"].(map[string]any)
+	if _, hasXbox := acctUnlinked["XboxInfo"]; hasXbox {
+		t.Fatalf("expected no XboxInfo after unlink, got %v", acctUnlinked["XboxInfo"])
+	}
+}

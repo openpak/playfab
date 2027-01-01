@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add `POST /internal/v1/platform-link` on the internal listener (`:22651`, `X-Internal-Key`) so `openpak/minecraft-bedrock` persists and unlinks `XboxLive` platform links in `playfab_platform_links` during Switch `POST /api/v1.0/account/nintendo` / `/account/xbox` / `/account/nintendo/unlink`, ensuring subsequent `LoginWithNintendoServiceAccount` calls return `AccountInfo.XboxInfo.XboxUserId` (`openpak/prds#888`).
 - Match `TitleId` case-insensitively on `/Client/LoginWithXbox` and `/Client/LoginWithNintendoServiceAccount` (matching `/Client/LoginWithCustomID`, `openpak/prds#832`).
 - Fall back `XBL_INTERNAL_KEY` to `WEBSITE_INTERNAL_KEY` (matching `openpak/xbl`'s internal listener default) before `NX_INTERNAL_KEY`, and treat `401 {"error":"unauthorized"}` from `openpak/xbl` `/internal/v1/xsts/verify` as `ServiceUnavailable` with a clear server log instead of masking key mismatches as `InvalidXboxLiveToken`.
 - Accept `X-EntityToken` (alongside `X-Authorization`/`X-Authentication`) on `/Client/GetUserPublisherData`, `/Client/UpdateUserPublisherData`, and `/Client/WritePlayerEvent`, and accept Economy v2 boolean `Count` / integer `Top` fields on `/Catalog/Search` to match Minecraft Bedrock Switch `v1.26.71` requests.

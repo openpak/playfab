@@ -104,8 +104,10 @@ It supports Nintendo service-account, Xbox Live, and CustomID login, both
 either session tickets or `X-EntityToken`), PlayFab Economy/Catalog v2 (`/Catalog/*`
 backed by OpenPak Rewards when configured, accepting both boolean `Count` + integer
 `Top` and legacy integer `Count`), PlayFab Multiplayer Lobby SDK (`/Lobby/*`,
-`/PubSub/ExtendConnectionLifetime`), and internal token verification
-(`POST /internal/v1/entity/verify` on `:22651`) consumed by `openpak/minecraft-bedrock`.
+`/PubSub/ExtendConnectionLifetime`), internal token verification
+(`POST /internal/v1/entity/verify` on `:22651`), and internal platform-link
+persistence (`POST /internal/v1/platform-link` on `:22651`) consumed by
+`openpak/minecraft-bedrock`.
 
 Grounded on Switch uses PlayFab `DB8C6` and Switch application `01006F301AE9C000`.
 Both Switch-only (Crossplay OFF) and Cross-Platform Play (Crossplay ON) use
