@@ -410,3 +410,60 @@ func TestInternalPlatformLinkUpdatesLoginAccountInfo(t *testing.T) {
 		t.Fatalf("expected no XboxInfo after unlink, got %v", acctUnlinked["XboxInfo"])
 	}
 }
+
+func TestCatalogSearchThirdPartyServers(t *testing.T) {
+	s, _, _ := testServiceWithApp(t, minecraftApplication)
+	s.bedrockServers = parseBedrockFeaturedServers("openpak-survival|OpenPak Survival|mc.openpak.org|19132|Survival Hub,classic=Classic@play.openpak.org:19133")
+	if len(s.bedrockServers) != 2 {
+		t.Fatalf("parsed servers = %+v, want 2", s.bedrockServers)
+	}
+
+	rec := callHost(s, minecraftHost, "/Client/LoginWithNintendoServiceAccount",
+		`{"TitleId":"20CA2","IdentityToken":"proven-nintendo-token","CreateAccount":true}`, nil)
+	if rec.Code != 200 {
+		t.Fatalf("login: %d %s", rec.Code, rec.Body.String())
+	}
+	var lr struct {
+		Data loginResult `json:"data"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &lr)
+	entHdr := map[string]string{"X-EntityToken": lr.Data.EntityToken.EntityToken}
+
+	// Filter specifically for 3PServerContent_V1.2 returns both featured servers.
+	rec = callHost(s, minecraftHost, "/Catalog/Search",
+		`{"Count":true,"Top":20,"Filter":"(contentType eq '3PServerContent_V1.2') and platforms/any(pl: pl eq 'NintendoSwitch')"}`, entHdr)
+	if rec.Code != 200 {
+		t.Fatalf("Catalog/Search 3PServerContent_V1.2: %d %s", rec.Code, rec.Body.String())
+	}
+	var sr struct {
+		Data struct {
+			Items []struct {
+				ID                string         `json:"Id"`
+				ContentType       string         `json:"ContentType"`
+				DisplayProperties map[string]any `json:"DisplayProperties"`
+			} `json:"Items"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &sr); err != nil {
+		t.Fatalf("decode search: %v", err)
+	}
+	if len(sr.Data.Items) != 2 || sr.Data.Items[0].ContentType != "3PServerContent_V1.2" {
+		t.Fatalf("unexpected 3PServer items: %+v", sr.Data.Items)
+	}
+	if sr.Data.Items[0].DisplayProperties["url"] != "mc.openpak.org" || sr.Data.Items[0].DisplayProperties["port"] != float64(19132) {
+		t.Fatalf("unexpected DisplayProperties: %+v", sr.Data.Items[0].DisplayProperties)
+	}
+
+	// Filter for PersonaDurable must not return 3PServerContent_V1.2 entries.
+	rec = callHost(s, minecraftHost, "/Catalog/Search",
+		`{"Count":true,"Top":20,"Filter":"contentType eq 'PersonaDurable'"}`, entHdr)
+	if rec.Code != 200 || bytes.Contains(rec.Body.Bytes(), []byte("3PServerContent_V1.2")) {
+		t.Fatalf("PersonaDurable filter leaked servers: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// GetPublishedItem resolves the server by its catalog UUID.
+	rec = callHost(s, minecraftHost, "/Catalog/GetPublishedItem", `{"Id":"`+sr.Data.Items[0].ID+`"}`, entHdr)
+	if rec.Code != 200 || !bytes.Contains(rec.Body.Bytes(), []byte("mc.openpak.org")) {
+		t.Fatalf("GetPublishedItem 3PServer: %d %s", rec.Code, rec.Body.String())
+	}
+}

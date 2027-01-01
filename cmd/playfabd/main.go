@@ -63,13 +63,14 @@ func main() {
 	defer state.close()
 	log.Printf("[playfab] state in Postgres (%d title players)", state.count())
 	s := &server{
-		state:   state,
-		ids:     newIdentityClient(env("NX_INTERNAL_URL", "http://127.0.0.1:20070"), key),
-		xbl:     newXBLClient(os.Getenv("XBL_INTERNAL_URL"), xblInternalKey(key)),
-		now:     time.Now,
-		rooms:   newGameRoomStore(),
-		titles:  defaultTitles(),
-		rewards: rewardsFromEnv(),
+		state:          state,
+		ids:            newIdentityClient(env("NX_INTERNAL_URL", "http://127.0.0.1:20070"), key),
+		xbl:            newXBLClient(os.Getenv("XBL_INTERNAL_URL"), xblInternalKey(key)),
+		now:            time.Now,
+		rooms:          newGameRoomStore(),
+		titles:         defaultTitles(),
+		rewards:        rewardsFromEnv(),
+		bedrockServers: bedrockServersFromEnv(),
 	}
 	if u := os.Getenv("OPENPAK_ROUTING_URL"); u != "" {
 		s.routing = &routing.Client{BaseURL: u, Key: os.Getenv("OPENPAK_ROUTING_KEY")}

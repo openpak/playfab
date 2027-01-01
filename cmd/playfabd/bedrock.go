@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,6 +21,101 @@ import (
 )
 
 const platformCustomID = "Custom"
+
+type bedrockFeaturedServer struct {
+	ID          string
+	Name        string
+	Description string
+	Host        string
+	Port        int
+}
+
+func bedrockServersFromEnv() []bedrockFeaturedServer {
+	raw := strings.TrimSpace(os.Getenv("PLAYFAB_BEDROCK_SERVERS"))
+	if raw == "" {
+		raw = strings.TrimSpace(os.Getenv("BEDROCK_FEATURED_SERVERS"))
+	}
+	return parseBedrockFeaturedServers(raw)
+}
+
+func parseBedrockFeaturedServers(raw string) []bedrockFeaturedServer {
+	var out []bedrockFeaturedServer
+	for i, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if strings.Contains(part, "|") {
+			fields := strings.Split(part, "|")
+			if len(fields) >= 3 {
+				id := strings.TrimSpace(fields[0])
+				if id == "" {
+					id = "openpak-" + strconv.Itoa(i+1)
+				}
+				name := strings.TrimSpace(fields[1])
+				if name == "" {
+					name = "OpenPak Community Server"
+				}
+				host := strings.TrimSpace(fields[2])
+				port := 19132
+				if len(fields) >= 4 {
+					if p, err := strconv.Atoi(strings.TrimSpace(fields[3])); err == nil && p > 0 {
+						port = p
+					}
+				}
+				desc := "Community-hosted OpenPak Bedrock server"
+				if len(fields) >= 5 && strings.TrimSpace(fields[4]) != "" {
+					desc = strings.TrimSpace(fields[4])
+				}
+				if host != "" {
+					out = append(out, bedrockFeaturedServer{ID: id, Name: name, Description: desc, Host: host, Port: port})
+				}
+				continue
+			}
+		}
+		id := "openpak-" + strconv.Itoa(i+1)
+		name := "OpenPak Community Server"
+		rest := part
+		if k, v, ok := strings.Cut(part, "="); ok {
+			id = strings.TrimSpace(k)
+			rest = strings.TrimSpace(v)
+		}
+		if n, hp, ok := strings.Cut(rest, "@"); ok {
+			name = strings.TrimSpace(n)
+			rest = strings.TrimSpace(hp)
+		}
+		host, portStr, ok := strings.Cut(rest, ":")
+		port := 19132
+		if ok {
+			if p, err := strconv.Atoi(strings.TrimSpace(portStr)); err == nil && p > 0 {
+				port = p
+			}
+		}
+		if host = strings.TrimSpace(host); host != "" {
+			out = append(out, bedrockFeaturedServer{
+				ID:          id,
+				Name:        name,
+				Description: "Community-hosted OpenPak Bedrock server",
+				Host:        host,
+				Port:        port,
+			})
+		}
+	}
+	return out
+}
+
+func bedrockServerUUID(id string) string {
+	sum := sha256.Sum256([]byte("openpak:bedrock:server:" + strings.ToLower(strings.TrimSpace(id))))
+	sum[6] = (sum[6] & 0x0f) | 0x40
+	sum[8] = (sum[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%s-%s-%s-%s-%s",
+		hex.EncodeToString(sum[0:4]),
+		hex.EncodeToString(sum[4:6]),
+		hex.EncodeToString(sum[6:8]),
+		hex.EncodeToString(sum[8:10]),
+		hex.EncodeToString(sum[10:16]),
+	)
+}
 
 type lobbyRecord struct {
 	LobbyID                 string                    `json:"LobbyId"`
@@ -306,6 +402,10 @@ func (s *server) catalogSearch(w http.ResponseWriter, r *http.Request, cfg title
 	if search == "" {
 		search, _ = in["search"].(string)
 	}
+	filter, _ := in["Filter"].(string)
+	if filter == "" {
+		filter, _ = in["filter"].(string)
+	}
 	limit := 0
 	for _, k := range []string{"Top", "top", "Count", "count"} {
 		if f, ok := in[k].(float64); ok && int(f) > 0 {
@@ -313,7 +413,17 @@ func (s *server) catalogSearch(w http.ResponseWriter, r *http.Request, cfg title
 			break
 		}
 	}
-	items := s.rewardsCatalogV2Items(r.Context(), cfg, c, search)
+	lowFilter := strings.ToLower(filter)
+	wants3P := strings.Contains(lowFilter, "3pservercontent")
+	var items []map[string]any
+	if wants3P {
+		items = s.bedrockServerCatalogV2Items(cfg, search)
+	} else {
+		items = s.rewardsCatalogV2Items(r.Context(), cfg, c, search)
+		if filter == "" && len(s.bedrockServers) > 0 && strings.EqualFold(cfg.Title, "20CA2") {
+			items = append(items, s.bedrockServerCatalogV2Items(cfg, search)...)
+		}
+	}
 	if limit > 0 && len(items) > limit {
 		items = items[:limit]
 	}
@@ -322,6 +432,63 @@ func (s *server) catalogSearch(w http.ResponseWriter, r *http.Request, cfg title
 		"ContinuationToken": "",
 		"Count":             len(items),
 	})
+}
+
+func (s *server) bedrockServerCatalogV2Items(cfg titleConfig, query string) []map[string]any {
+	if !strings.EqualFold(cfg.Title, "20CA2") || len(s.bedrockServers) == 0 {
+		return []map[string]any{}
+	}
+	const ts = "2026-01-01T00:00:00Z"
+	q := strings.ToLower(strings.TrimSpace(query))
+	out := make([]map[string]any, 0, len(s.bedrockServers))
+	for i, srv := range s.bedrockServers {
+		if q != "" && !strings.Contains(strings.ToLower(srv.Name), q) && !strings.Contains(strings.ToLower(srv.ID), q) {
+			continue
+		}
+		expUUID := bedrockServerUUID(srv.ID)
+		imgUUID := bedrockServerUUID(srv.ID + ":thumb")
+		desc := strings.TrimSpace(srv.Description)
+		if desc == "" {
+			desc = "Community-hosted OpenPak Bedrock server"
+		}
+		out = append(out, map[string]any{
+			"Id":               expUUID,
+			"Type":             "catalogItem",
+			"ContentType":      "3PServerContent_V1.2",
+			"Title":            map[string]string{"NEUTRAL": srv.Name, "en-US": srv.Name},
+			"Description":      map[string]string{"NEUTRAL": desc, "en-US": desc},
+			"Platforms":        []string{"NintendoSwitch", "Windows", "Android", "iOS", "PlayStation", "Xbox"},
+			"Tags":             []string{},
+			"CreationDate":     ts,
+			"LastModifiedDate": ts,
+			"StartDate":        ts,
+			"Images": []map[string]any{{
+				"Id":   imgUUID,
+				"Tag":  "Thumbnail",
+				"Type": "Thumbnail",
+				"Url":  "https://cdn.gatherings.franchise.minecraft-services.net/public/openpak/openpak-cape-founder-preview.png",
+			}},
+			"DisplayProperties": map[string]any{
+				"requireXBL":       true,
+				"creatorName":      "OpenPak",
+				"url":              srv.Host,
+				"port":             srv.Port,
+				"newsTitle":        srv.Name,
+				"news":             desc,
+				"rank":             i + 1,
+				"experienceId":     expUUID,
+				"minClientVersion": "1.0.0",
+				"maxClientVersion": "99.0.0",
+				"availableGames": []map[string]any{{
+					"imageTag":    "Thumbnail",
+					"title":       srv.Name,
+					"subtitle":    "OpenPak",
+					"description": desc,
+				}},
+			},
+		})
+	}
+	return out
 }
 
 func (s *server) catalogSearchStores(w http.ResponseWriter, r *http.Request, cfg titleConfig) {
@@ -350,6 +517,12 @@ func (s *server) catalogGetPublishedItem(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	for _, it := range s.rewardsCatalogV2Items(r.Context(), cfg, c, "") {
+		if id, _ := it["Id"].(string); strings.EqualFold(id, strings.TrimSpace(in.ID)) {
+			success(w, map[string]any{"Item": it})
+			return
+		}
+	}
+	for _, it := range s.bedrockServerCatalogV2Items(cfg, "") {
 		if id, _ := it["Id"].(string); strings.EqualFold(id, strings.TrimSpace(in.ID)) {
 			success(w, map[string]any{"Item": it})
 			return

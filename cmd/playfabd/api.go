@@ -44,9 +44,10 @@ type server struct {
 	pubKeyMod     string
 	pubKeyErr     error
 	routing       *routing.Client                                            // nil or no URL: federation off, home only
-	titles        map[string]titleConfig                                     // lowercase host -> title; defaultTitles()
-	rewards       map[string]*rewardsTitle                                   // uppercase PlayFab TitleId -> opt-in Rewards wallet
-	rw            *emit.Client                                               // optional Rewards event emitter
+	titles         map[string]titleConfig                                     // lowercase host -> title; defaultTitles()
+	rewards        map[string]*rewardsTitle                                   // uppercase PlayFab TitleId -> opt-in Rewards wallet
+	bedrockServers []bedrockFeaturedServer                                    // optional 3PServerContent_V1.2 featured servers for 20CA2
+	rw             *emit.Client                                               // optional Rewards event emitter
 	verifySession func(token, title string, now time.Time) (credential, error) // optional test override; nil uses s.verify
 }
 

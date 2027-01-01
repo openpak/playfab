@@ -102,7 +102,9 @@ It supports Nintendo service-account, Xbox Live, and CustomID login, both
 `title_player_account` and `master_player_account` entity tokens, `GetTitlePublicKey`,
 `GetUserPublisherData`/`UpdateUserPublisherData` and `WritePlayerEvent` (accepting
 either session tickets or `X-EntityToken`), PlayFab Economy/Catalog v2 (`/Catalog/*`
-backed by OpenPak Rewards when configured, accepting both boolean `Count` + integer
+backed by OpenPak Rewards when configured, plus `3PServerContent_V1.2` featured
+servers configured via `PLAYFAB_BEDROCK_SERVERS` / `BEDROCK_FEATURED_SERVERS` when
+queried with a `3PServerContent_V1.2` filter, accepting both boolean `Count` + integer
 `Top` and legacy integer `Count`), PlayFab Multiplayer Lobby SDK (`/Lobby/*`,
 `/PubSub/ExtendConnectionLifetime`), internal token verification
 (`POST /internal/v1/entity/verify` on `:22651`), and internal platform-link
