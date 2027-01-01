@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	emit "github.com/openpak/rewards-emit"
 )
 
 func TestMinecraftBedrockCustomHostMasterEntityCatalogAndLobby(t *testing.T) {
@@ -465,5 +467,93 @@ func TestCatalogSearchThirdPartyServers(t *testing.T) {
 	rec = callHost(s, minecraftHost, "/Catalog/GetPublishedItem", `{"Id":"`+sr.Data.Items[0].ID+`"}`, entHdr)
 	if rec.Code != 200 || !bytes.Contains(rec.Body.Bytes(), []byte("mc.openpak.org")) {
 		t.Fatalf("GetPublishedItem 3PServer: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestCatalogSearchBedrockRewardsPersonaDurable(t *testing.T) {
+	s, _, _ := testServiceWithApp(t, minecraftApplication)
+	rwSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"account": "acc-1",
+			"balance": 500,
+			"frozen":  false,
+			"items": []map[string]any{
+				{"game_ref": "openpak-cape-founder", "slot": "persona_capes", "price": 50, "owned": false},
+				{"game_ref": "openpak-emote-victory", "slot": "persona_emote", "price": 75, "owned": false},
+				{"game_ref": "openpak-skinpack-explorers", "slot": "skin_pack", "price": 150, "owned": true},
+			},
+		})
+	}))
+	defer rwSrv.Close()
+	s.rewards = map[string]*rewardsTitle{
+		"20CA2": {
+			currency: "MC",
+			wallet: emit.Wallet{
+				Profile: emit.Profile{Game: "minecraft", Namespace: "switch", Inventory: true, Shop: true, Redeem: true, Currency: "MC"},
+				URL:     rwSrv.URL,
+				Key:     "test-key",
+			},
+		},
+	}
+
+	rec := callHost(s, minecraftHost, "/Client/LoginWithNintendoServiceAccount",
+		`{"TitleId":"20CA2","IdentityToken":"proven-nintendo-token","CreateAccount":true}`, nil)
+	if rec.Code != 200 {
+		t.Fatalf("login: %d %s", rec.Code, rec.Body.String())
+	}
+	var lr struct {
+		Data loginResult `json:"data"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &lr)
+	entHdr := map[string]string{"X-EntityToken": lr.Data.EntityToken.EntityToken}
+
+	// 1. PersonaDurable filter returns persona_capes & persona_emote (not skin_pack).
+	rec = callHost(s, minecraftHost, "/Catalog/Search",
+		`{"Count":true,"Top":50,"Filter":"(contentType eq 'PersonaDurable') and (displayProperties/pieceType ne 'persona_emote')"}`, entHdr)
+	if rec.Code != 200 {
+		t.Fatalf("PersonaDurable search: %d %s", rec.Code, rec.Body.String())
+	}
+	var sr struct {
+		Data struct {
+			Items []struct {
+				ID                string              `json:"Id"`
+				ContentType       string              `json:"ContentType"`
+				AlternateIds      []map[string]string `json:"AlternateIds"`
+				Images            []map[string]any    `json:"Images"`
+				Contents          []map[string]any    `json:"Contents"`
+				DisplayProperties map[string]any      `json:"DisplayProperties"`
+			} `json:"Items"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &sr); err != nil {
+		t.Fatalf("decode PersonaDurable search: %v", err)
+	}
+	if len(sr.Data.Items) != 1 {
+		t.Fatalf("want 1 cape item (emote excluded, skin_pack excluded), got %+v", sr.Data.Items)
+	}
+	it := sr.Data.Items[0]
+	if it.ContentType != "PersonaDurable" || it.DisplayProperties["pieceType"] != "persona_capes" || it.DisplayProperties["packType"] != "Persona" {
+		t.Fatalf("unexpected PersonaDurable item: %+v", it)
+	}
+	if len(it.Images) != 1 || it.Images[0]["Url"] != "https://cdn.gatherings.franchise.minecraft-services.net/public/openpak/openpak-cape-founder-preview.png" {
+		t.Fatalf("unexpected image URL: %+v", it.Images)
+	}
+	if len(it.Contents) != 1 || it.Contents[0]["Url"] != "https://cdn.gatherings.franchise.minecraft-services.net/public/openpak/openpak-cape-founder.png" {
+		t.Fatalf("unexpected content URL: %+v", it.Contents)
+	}
+
+	// 2. MarketplaceDurableCatalog_V1.2 filter returns skin_pack.
+	rec = callHost(s, minecraftHost, "/Catalog/Search",
+		`{"Count":true,"Top":50,"Filter":"contentType eq 'MarketplaceDurableCatalog_V1.2'"}`, entHdr)
+	if rec.Code != 200 || !bytes.Contains(rec.Body.Bytes(), []byte("openpak-skinpack-explorers")) || bytes.Contains(rec.Body.Bytes(), []byte("openpak-cape-founder")) {
+		t.Fatalf("MarketplaceDurableCatalog_V1.2 search: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 3. GetPublishedItem resolves by both UUID and FriendlyId game_ref.
+	for _, id := range []string{it.ID, "openpak-cape-founder"} {
+		rec = callHost(s, minecraftHost, "/Catalog/GetPublishedItem", `{"Id":"`+id+`"}`, entHdr)
+		if rec.Code != 200 || !bytes.Contains(rec.Body.Bytes(), []byte("persona_capes")) {
+			t.Fatalf("GetPublishedItem(%s): %d %s", id, rec.Code, rec.Body.String())
+		}
 	}
 }

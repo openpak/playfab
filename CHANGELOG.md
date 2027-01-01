@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Format OpenPak Rewards (`20CA2=minecraft:MC`) offers on Minecraft Bedrock `/Catalog/Search` and `/Catalog/GetPublishedItem` as Bedrock `v1.26.71` `PersonaDurable` (`persona_*` slots) and `MarketplaceDurableCatalog_V1.2` (`skin_pack`, `resource_pack`, `world_template`, `addon`) items with `DisplayProperties` (`pieceType`, `packType`, `packIdentity`, `creatorName`), OpenPak CDN `Images`/`Contents`, and OData `Filter` matching (`contentType`, `displayProperties/pieceType eq/ne`, `alternateIds`) (`openpak/prds#893`).
 - Support `3PServerContent_V1.2` featured community servers on Minecraft Bedrock (`20CA2`) `/Catalog/Search` and `/Catalog/GetPublishedItem` via `PLAYFAB_BEDROCK_SERVERS` (or `BEDROCK_FEATURED_SERVERS`, accepting both `id|Name|host|port[|Description]` and `id=Name@host:port`) (`openpak/prds#892`).
 - Add `POST /internal/v1/platform-link` on the internal listener (`:22651`, `X-Internal-Key`) so `openpak/minecraft-bedrock` persists and unlinks `XboxLive` platform links in `playfab_platform_links` during Switch `POST /api/v1.0/account/nintendo` / `/account/xbox` / `/account/nintendo/unlink`, ensuring subsequent `LoginWithNintendoServiceAccount` calls return `AccountInfo.XboxInfo.XboxUserId` (`openpak/prds#888`).
 - Match `TitleId` case-insensitively on `/Client/LoginWithXbox` and `/Client/LoginWithNintendoServiceAccount` (matching `/Client/LoginWithCustomID`, `openpak/prds#832`).

@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -389,6 +390,13 @@ func (s *server) writePlayerEvent(w http.ResponseWriter, r *http.Request, cfg ti
 
 // --- PlayFab Economy / Catalog v2 (backed by OpenPak Rewards when configured) ---
 
+var (
+	reFilterContentType = regexp.MustCompile(`(?i)contenttype\s+eq\s+'([^']+)'`)
+	reFilterPieceTypeEq = regexp.MustCompile(`(?i)displayproperties/piecetype\s+eq\s+'([^']+)'`)
+	reFilterPieceTypeNe = regexp.MustCompile(`(?i)displayproperties/piecetype\s+ne\s+'([^']+)'`)
+	reFilterAltID       = regexp.MustCompile(`(?i)a/value\s+eq\s+'([^']+)'`)
+)
+
 func (s *server) catalogSearch(w http.ResponseWriter, r *http.Request, cfg titleConfig) {
 	c, ok := s.requireEntity(w, r, cfg)
 	if !ok {
@@ -413,16 +421,65 @@ func (s *server) catalogSearch(w http.ResponseWriter, r *http.Request, cfg title
 			break
 		}
 	}
-	lowFilter := strings.ToLower(filter)
-	wants3P := strings.Contains(lowFilter, "3pservercontent")
-	var items []map[string]any
-	if wants3P {
-		items = s.bedrockServerCatalogV2Items(cfg, search)
-	} else {
-		items = s.rewardsCatalogV2Items(r.Context(), cfg, c, search)
-		if filter == "" && len(s.bedrockServers) > 0 && strings.EqualFold(cfg.Title, "20CA2") {
-			items = append(items, s.bedrockServerCatalogV2Items(cfg, search)...)
+
+	var wantContentTypes map[string]bool
+	for _, m := range reFilterContentType.FindAllStringSubmatch(filter, -1) {
+		if wantContentTypes == nil {
+			wantContentTypes = map[string]bool{}
 		}
+		wantContentTypes[strings.ToLower(m[1])] = true
+	}
+	var wantPieceTypes map[string]bool
+	for _, m := range reFilterPieceTypeEq.FindAllStringSubmatch(filter, -1) {
+		if wantPieceTypes == nil {
+			wantPieceTypes = map[string]bool{}
+		}
+		wantPieceTypes[strings.ToLower(m[1])] = true
+	}
+	var excludePieceTypes map[string]bool
+	for _, m := range reFilterPieceTypeNe.FindAllStringSubmatch(filter, -1) {
+		if excludePieceTypes == nil {
+			excludePieceTypes = map[string]bool{}
+		}
+		excludePieceTypes[strings.ToLower(m[1])] = true
+	}
+	var wantAltIDs map[string]bool
+	for _, m := range reFilterAltID.FindAllStringSubmatch(filter, -1) {
+		if wantAltIDs == nil {
+			wantAltIDs = map[string]bool{}
+		}
+		wantAltIDs[strings.ToLower(m[1])] = true
+	}
+
+	candidates := make([]map[string]any, 0)
+	if len(wantContentTypes) == 0 || wantContentTypes["3pservercontent_v1.2"] {
+		candidates = append(candidates, s.bedrockServerCatalogV2Items(cfg, search)...)
+	}
+	onlyServers := len(wantContentTypes) == 1 && wantContentTypes["3pservercontent_v1.2"]
+	if !onlyServers {
+		candidates = append(candidates, s.rewardsCatalogV2Items(r.Context(), cfg, c, search)...)
+	}
+
+	items := make([]map[string]any, 0, len(candidates))
+	for _, it := range candidates {
+		if len(wantContentTypes) > 0 {
+			ct, _ := it["ContentType"].(string)
+			if !wantContentTypes[strings.ToLower(ct)] {
+				continue
+			}
+		}
+		dp, _ := it["DisplayProperties"].(map[string]any)
+		pt, _ := dp["pieceType"].(string)
+		if len(wantPieceTypes) > 0 && !wantPieceTypes[strings.ToLower(pt)] {
+			continue
+		}
+		if len(excludePieceTypes) > 0 && pt != "" && excludePieceTypes[strings.ToLower(pt)] {
+			continue
+		}
+		if len(wantAltIDs) > 0 && !matchesAltIDFilter(it, wantAltIDs) {
+			continue
+		}
+		items = append(items, it)
 	}
 	if limit > 0 && len(items) > limit {
 		items = items[:limit]
@@ -432,6 +489,20 @@ func (s *server) catalogSearch(w http.ResponseWriter, r *http.Request, cfg title
 		"ContinuationToken": "",
 		"Count":             len(items),
 	})
+}
+
+func matchesAltIDFilter(it map[string]any, want map[string]bool) bool {
+	if id, _ := it["Id"].(string); want[strings.ToLower(id)] {
+		return true
+	}
+	if alts, ok := it["AlternateIds"].([]map[string]string); ok {
+		for _, a := range alts {
+			if want[strings.ToLower(a["Value"])] {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (s *server) bedrockServerCatalogV2Items(cfg titleConfig, query string) []map[string]any {
@@ -516,19 +587,34 @@ func (s *server) catalogGetPublishedItem(w http.ResponseWriter, r *http.Request,
 	if !decodeBody(w, r, &in) {
 		return
 	}
+	targetID := strings.TrimSpace(in.ID)
 	for _, it := range s.rewardsCatalogV2Items(r.Context(), cfg, c, "") {
-		if id, _ := it["Id"].(string); strings.EqualFold(id, strings.TrimSpace(in.ID)) {
+		if catalogItemMatchesID(it, targetID) {
 			success(w, map[string]any{"Item": it})
 			return
 		}
 	}
 	for _, it := range s.bedrockServerCatalogV2Items(cfg, "") {
-		if id, _ := it["Id"].(string); strings.EqualFold(id, strings.TrimSpace(in.ID)) {
+		if catalogItemMatchesID(it, targetID) {
 			success(w, map[string]any{"Item": it})
 			return
 		}
 	}
 	failure(w, 404, "ItemNotFound", 1042, "Catalog item not found.")
+}
+
+func catalogItemMatchesID(it map[string]any, targetID string) bool {
+	if id, _ := it["Id"].(string); strings.EqualFold(id, targetID) {
+		return true
+	}
+	if alts, ok := it["AlternateIds"].([]map[string]string); ok {
+		for _, a := range alts {
+			if strings.EqualFold(a["Value"], targetID) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (s *server) catalogGetItemReviewSummary(w http.ResponseWriter, r *http.Request, cfg titleConfig) {
@@ -594,7 +680,7 @@ func (s *server) catalogCreateOrUpdateReview(w http.ResponseWriter, r *http.Requ
 
 func (s *server) rewardsCatalogV2Items(ctx context.Context, cfg titleConfig, c credential, query string) []map[string]any {
 	rt, ok := s.rewardsFor(cfg)
-	if !ok {
+	if !ok || strings.TrimSpace(c.BaasUserID) == "" {
 		return []map[string]any{}
 	}
 	qctx, cancel := context.WithTimeout(ctx, 4*time.Second)
@@ -604,12 +690,22 @@ func (s *server) rewardsCatalogV2Items(ctx context.Context, cfg titleConfig, c c
 		return []map[string]any{}
 	}
 	q := strings.ToLower(strings.TrimSpace(query))
+	isBedrock := strings.EqualFold(cfg.Title, "20CA2")
+	ts := s.now().UTC().Format(time.RFC3339)
 	out := make([]map[string]any, 0, len(snap.Items))
 	for _, it := range snap.Items {
 		if it.GameRef == "" {
 			continue
 		}
-		if q != "" && !strings.Contains(strings.ToLower(it.GameRef), q) && !strings.Contains(strings.ToLower(it.Slot), q) {
+		displayTitle := humanizeGameRef(it.GameRef)
+		if q != "" &&
+			!strings.Contains(strings.ToLower(it.GameRef), q) &&
+			!strings.Contains(strings.ToLower(displayTitle), q) &&
+			!strings.Contains(strings.ToLower(it.Slot), q) {
+			continue
+		}
+		if isBedrock {
+			out = append(out, formatBedrockRewardsCatalogV2Item(it.GameRef, it.Slot, displayTitle, it.Price, rt.currency, ts))
 			continue
 		}
 		out = append(out, map[string]any{
@@ -625,10 +721,124 @@ func (s *server) rewardsCatalogV2Items(ctx context.Context, cfg titleConfig, c c
 					}},
 				}},
 			},
-			"CreationDate": s.now().UTC().Format(time.RFC3339),
+			"CreationDate": ts,
 		})
 	}
 	return out
+}
+
+const bedrockOpenPakCDNBase = "https://cdn.gatherings.franchise.minecraft-services.net/public/openpak"
+
+func bedrockCosmeticUUID(seed string) string {
+	sum := sha256.Sum256([]byte("openpak:bedrock:cosmetic:" + strings.ToLower(strings.TrimSpace(seed))))
+	sum[6] = (sum[6] & 0x0f) | 0x40
+	sum[8] = (sum[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%s-%s-%s-%s-%s",
+		hex.EncodeToString(sum[0:4]),
+		hex.EncodeToString(sum[4:6]),
+		hex.EncodeToString(sum[6:8]),
+		hex.EncodeToString(sum[8:10]),
+		hex.EncodeToString(sum[10:16]),
+	)
+}
+
+func humanizeGameRef(ref string) string {
+	parts := strings.Split(strings.TrimSpace(ref), "-")
+	words := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p == "" {
+			continue
+		}
+		if strings.EqualFold(p, "openpak") {
+			words = append(words, "OpenPak")
+			continue
+		}
+		words = append(words, strings.ToUpper(p[:1])+p[1:])
+	}
+	if len(words) == 0 {
+		return ref
+	}
+	return strings.Join(words, " ")
+}
+
+func bedrockSlotMetadata(slot string) (contentType, packType, identityType, assetExt, version string) {
+	low := strings.ToLower(strings.TrimSpace(slot))
+	switch {
+	case low == "persona_capes":
+		return "PersonaDurable", "Persona", "persona_piece", "png", "1.1.0"
+	case strings.HasPrefix(low, "persona_"):
+		return "PersonaDurable", "Persona", "persona_piece", "zip", "1.1.0"
+	case low == "skin_pack":
+		return "MarketplaceDurableCatalog_V1.2", "SkinPack", "skin_pack", "zip", "1.0.0"
+	case low == "resource_pack":
+		return "MarketplaceDurableCatalog_V1.2", "ResourcePack", "resources", "mcpack", "1.0.0"
+	case low == "world_template":
+		return "MarketplaceDurableCatalog_V1.2", "WorldTemplate", "world_template", "mctemplate", "1.0.0"
+	case low == "addon":
+		return "MarketplaceDurableCatalog_V1.2", "AddOn", "addon", "mcaddon", "1.0.0"
+	default:
+		return "PersonaDurable", "Persona", "persona_piece", "zip", "1.1.0"
+	}
+}
+
+func formatBedrockRewardsCatalogV2Item(gameRef, slot, title string, price int, currency, ts string) map[string]any {
+	contentType, packType, identityType, assetExt, version := bedrockSlotMetadata(slot)
+	itemUUID := bedrockCosmeticUUID(gameRef)
+	imgUUID := bedrockCosmeticUUID(gameRef + ":thumb")
+	contentUUID := bedrockCosmeticUUID(gameRef + ":content")
+	desc := title + " — OpenPak Rewards"
+	dp := map[string]any{
+		"creatorName": "OpenPak",
+		"packType":    packType,
+		"rarity":      "rare",
+		"purchasable": true,
+		"price":       price,
+		"listPrice":   price,
+		"packIdentity": []map[string]any{{
+			"type":    identityType,
+			"uuid":    itemUUID,
+			"version": version,
+		}},
+	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(slot)), "persona_") {
+		dp["pieceType"] = strings.ToLower(strings.TrimSpace(slot))
+	}
+	return map[string]any{
+		"Id":          itemUUID,
+		"Type":        "catalogItem",
+		"ContentType": contentType,
+		"AlternateIds": []map[string]string{
+			{"Type": "FriendlyId", "Value": gameRef},
+		},
+		"Title":            map[string]string{"NEUTRAL": title, "en-US": title},
+		"Description":      map[string]string{"NEUTRAL": desc, "en-US": desc},
+		"Platforms":        []string{"NintendoSwitch", "Windows", "Android", "iOS", "PlayStation", "Xbox"},
+		"Tags":             []string{"openpak"},
+		"CreationDate":     ts,
+		"LastModifiedDate": ts,
+		"StartDate":        ts,
+		"Images": []map[string]any{{
+			"Id":   imgUUID,
+			"Tag":  "Thumbnail",
+			"Type": "Thumbnail",
+			"Url":  fmt.Sprintf("%s/%s-preview.png", bedrockOpenPakCDNBase, gameRef),
+		}},
+		"Contents": []map[string]any{{
+			"Id":   contentUUID,
+			"Type": identityType,
+			"Url":  fmt.Sprintf("%s/%s.%s", bedrockOpenPakCDNBase, gameRef, assetExt),
+			"Tags": []string{},
+		}},
+		"PriceOptions": map[string]any{
+			"Prices": []map[string]any{{
+				"Amounts": []map[string]any{{
+					"Id":     currency,
+					"Amount": price,
+				}},
+			}},
+		},
+		"DisplayProperties": dp,
+	}
 }
 
 // --- PlayFab Multiplayer Lobby SDK (/Lobby/* and /PubSub/*) ---
